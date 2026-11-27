@@ -1,6 +1,6 @@
 # Plan: kitchen timer pucks
 
-Status: Phases 0–3 coded, built and simulator-tested; everything waiting for hardware test (2026-11-27).
+Status: Phases 0–4 coded, built and simulator-tested; everything waiting for hardware test (2026-11-27).
 
 ## Decisions so far
 
@@ -28,6 +28,9 @@ Status: Phases 0–3 coded, built and simulator-tested; everything waiting for h
 | Time sync | Wi-Fi + SNTP only while docked, every 6 h; clock step applied on the UI thread together with the timers' end-time shift | No false alarms or jumps from a correction |
 | Provisioning | tools/provision.py writes only the `puck` NVS partition from tools/pucks.csv (gitignored) | Re-provisioning keeps timer state and firmware |
 | Auto-rotation | 180° by mirroring panel + touch, opt-in (`auto_rotate`) until verified | Axis sign and panel offset unknown without hardware |
+| Chimes | Bell synth in core (shared by device and simulator), four pentatonic patterns differing in contour and rhythm | Recognisable by ear; you can listen before the board arrives |
+| Settings | On-device screen (BOOT long press); saved in NVS, overriding provisioning | Changeable without a laptop |
+| Alarm sync | ESP-NOW broadcast on channel 1; only docked pucks listen; radio shared with SNTP via radio.c | The receive radio is too expensive on battery |
 | Fonts | Barlow Condensed (OFL) → LVGL bitmaps, 4 bpp, uncompressed. Digits only at the big sizes | LVGL can't read compressed fonts without an extra config switch; flash is plentiful |
 
 ## Power model (no bodge)

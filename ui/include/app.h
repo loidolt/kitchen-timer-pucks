@@ -27,6 +27,33 @@ extern "C" {
 #define APP_LOW_BATTERY_PCT 15        // warn on screen
 #define APP_CRITICAL_BATTERY_MV 3350  // idle off the dock below this: power off
 
+#define APP_SETTINGS_CLOSE_AFTER_MS (30 * 1000)
+#define APP_PEER_EXPIRE_MS (15 * 1000)       // no refresh from a peer: assume it stopped
+#define APP_PEER_CHIME_EVERY_MS (8 * 1000)
+#define APP_PEER_CHIME_FOR_MS (3 * 60 * 1000)
+
+typedef enum { APP_VOL_SOFT = 0, APP_VOL_NORMAL, APP_VOL_LOUD } app_volume_t;
+
+// On-device settings (persisted; override the provisioned defaults).
+typedef struct {
+    uint8_t version;
+    uint8_t clock_24h;
+    uint8_t flip_gesture;
+    uint8_t volume;  // app_volume_t
+    uint8_t auto_rotate;
+    uint8_t peers;   // chime softly when another puck's alarm goes off
+    uint8_t reserved[2];
+} app_settings_t;
+
+typedef enum {
+    APP_SET_CLOCK_24H,
+    APP_SET_VOLUME,
+    APP_SET_FLIP,
+    APP_SET_AUTO_ROTATE,
+    APP_SET_PEERS,
+    APP_SET_COUNT,
+} app_setting_t;
+
 // Everything the screen needs to draw one frame.
 typedef struct {
     kt_state_t state;
@@ -41,6 +68,11 @@ typedef struct {
     bool dock_face;           // idle on the dock: show the dim face
     bool screen_off;          // display is off: touch only wakes
     bool low_battery;         // off the dock and under APP_LOW_BATTERY_PCT
+    bool settings_open;
+    app_settings_t settings;
+    bool time_valid;
+    int peer_id;              // another puck alarming: its id (banner), else 0
+    uint32_t peer_accent;
     int shift_x, shift_y;     // burn-in pixel shift
     hal_power_t power;
     const hal_puck_config_t *puck;
@@ -57,6 +89,13 @@ void app_send(kt_event_type_t type, int32_t arg);
 void app_wake(void);
 // Start the time shown on the ready screen.
 void app_start_ready(void);
+
+// Settings screen.
+void app_settings_open(void);
+void app_settings_close(void);
+void app_settings_cycle(app_setting_t which);  // toggle / next value; volume plays a preview
+const char *app_setting_label(app_setting_t which);
+const char *app_setting_value(app_setting_t which);
 
 const kt_timer_t *app_timer(void);
 int32_t app_ready_s(void);

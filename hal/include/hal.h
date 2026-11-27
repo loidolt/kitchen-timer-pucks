@@ -12,6 +12,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "kt/chime.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,6 +46,7 @@ typedef enum {
     HAL_IN_ROTATION,      // arg = hal_rotation_t the UI should use
     HAL_IN_TIME_JUMP,     // wall clock stepped; arg = delta in seconds
     HAL_IN_BATTERY,       // battery/charge status changed; re-read hal_power_get()
+    HAL_IN_PEER,          // another puck: arg = +id alarm going, -id alarm stopped
 } hal_input_type_t;
 
 typedef struct {
@@ -88,10 +91,8 @@ void hal_display_set_on(bool on);          // off: panel blank and asleep, touch
 
 // ---- Audio ------------------------------------------------------------------------
 
-typedef struct {
-    uint16_t freq_hz;   // 0 = rest
-    uint16_t dur_ms;
-} hal_note_t;
+// A note: freq_hz (0 = rest) and dur_ms until the next note. Bells ring past it.
+typedef kt_note_t hal_note_t;
 
 // Play a note sequence at volume 0..100, replacing whatever is playing. The pattern is
 // copied. Called from the UI thread; playback runs elsewhere.
@@ -112,9 +113,28 @@ typedef struct {
     uint8_t chime;          // index of this puck's chime pattern
     bool clock_24h;
     bool flip_gesture;      // flip face-down to pause/dismiss (off by default)
+    bool auto_rotate;       // flip the screen when held upside down
 } hal_puck_config_t;
 
+// Provisioned defaults. The on-device settings screen overrides some of them (app.c).
 const hal_puck_config_t *hal_puck_config(void);
+
+void hal_set_auto_rotate(bool on);
+
+// ---- Other pucks (phase 2 alarm sync, never needed for core function) -------------
+
+typedef struct {
+    uint32_t accent_rgb;
+    uint8_t chime;
+} hal_peer_t;
+
+// Tell the other pucks this puck's alarm is going (true) or stopped (false). The app
+// repeats `true` every few seconds while alarming so late listeners catch up.
+void hal_peer_announce(bool alarming);
+// Listen for other pucks' alarms (the device only listens while docked).
+void hal_peer_listen(bool on);
+// Colour and chime from the last message of puck `id`; false if never heard.
+bool hal_peer_get(int id, hal_peer_t *out);
 
 #ifdef __cplusplus
 }

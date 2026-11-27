@@ -10,6 +10,7 @@
 //   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
 //   expect_poweroffs N      fail unless hal_power_off() has been called N times so far
 //   value                   print state, dial value and time left
+//   chimewav N FILE.wav     chime N at gentle / urgent / full volume, for listening
 //   echo TEXT
 
 #include "headless.h"
@@ -19,6 +20,7 @@
 #include <string.h>
 
 #include "app.h"
+#include "kt/chime.h"
 #include "lvgl.h"
 #include "sim.h"
 
@@ -92,6 +94,33 @@ static bool write_bmp(const char *path)
     return true;
 }
 
+// Escalation preview: the pattern at the alarm's gentle, urgent and full volumes.
+static bool write_chime_wav(int index, const char *path)
+{
+    const kt_chime_t *c = kt_chime((unsigned)index);
+    static const int volumes[3] = {35, 75, 100};
+    enum { SR = 16000, MAX = SR * 12 };
+    static int16_t pcm[MAX];
+    size_t n = 0;
+    static kt_synth_t synth;
+    for (int r = 0; r < 3; r++) {
+        kt_synth_start(&synth, c->notes, c->count, SR, volumes[r]);
+        n += kt_synth_render(&synth, pcm + n, MAX - n);
+        for (int k = 0; k < SR / 2 && n < MAX; k++) pcm[n++] = 0;  // 0.5 s gap
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    const uint32_t data = (uint32_t)(n * 2), riff = 36 + data, sr = SR, byterate = SR * 2;
+    const uint16_t pcm_fmt = 1, ch = 1, align = 2, bits = 16;
+    const uint32_t fmt_len = 16;
+    fwrite("RIFF", 1, 4, f), fwrite(&riff, 4, 1, f), fwrite("WAVEfmt ", 1, 8, f);
+    fwrite(&fmt_len, 4, 1, f), fwrite(&pcm_fmt, 2, 1, f), fwrite(&ch, 2, 1, f);
+    fwrite(&sr, 4, 1, f), fwrite(&byterate, 4, 1, f), fwrite(&align, 2, 1, f), fwrite(&bits, 2, 1, f);
+    fwrite("data", 1, 4, f), fwrite(&data, 4, 1, f), fwrite(pcm, 2, n, f);
+    fclose(f);
+    return true;
+}
+
 static void exec(char *cmd)
 {
     char *hash = strchr(cmd, '#');
@@ -146,12 +175,25 @@ static void exec(char *cmd)
         } else {
             printf("ok   %s\n", s);
         }
+    } else if (!strcmp(op, "expect_announces_min") && sscanf(rest, "%d", &a) == 1) {
+        if (sim_announce_count() < a) {
+            printf("FAIL expect >= %d announces, got %d\n", a, sim_announce_count());
+            s_failures++;
+        } else {
+            printf("ok   %d announces\n", sim_announce_count());
+        }
     } else if (!strcmp(op, "expect_poweroffs") && sscanf(rest, "%d", &a) == 1) {
         if (sim_power_off_count() != a) {
             printf("FAIL expect %d power-offs, got %d\n", a, sim_power_off_count());
             s_failures++;
         } else {
             printf("ok   %d power-offs\n", a);
+        }
+    } else if (!strcmp(op, "chimewav") && sscanf(rest, "%d %255s", &a, s) == 2) {
+        if (write_chime_wav(a, s)) printf("wav %s (%s)\n", s, kt_chime((unsigned)a)->name);
+        else {
+            printf("cannot write %s\n", s);
+            s_failures++;
         }
     } else if (!strcmp(op, "value")) {
         const kt_timer_t *t = app_timer();

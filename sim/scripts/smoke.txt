@@ -86,7 +86,6 @@ expect idle
 
 # Low battery: a running timer is never cut off; once idle off the dock, the puck powers off
 key undock
-key boot_long
 key pwr
 expect running
 key battery_low
@@ -98,3 +97,39 @@ key pwr_long
 expect idle
 wait 200
 expect_poweroffs 1
+
+# Settings: BOOT long opens them on the ready screen; rows toggle; they survive a reset
+key battery_ok
+key dock
+key boot_long
+wait 100
+shot settings.bmp
+tap 184 113
+tap 184 411
+expect idle
+key reset
+wait 100
+key boot_long
+wait 100
+key pwr
+wait 100
+key pwr
+expect running
+key pwr_long
+expect idle
+
+# Alarm sync: our alarm announces itself; another puck's alarm shows a banner
+value
+key pwr
+wait 601000
+expect alarming
+expect_announces_min 2
+key pwr
+expect dismissed
+wait 6000
+key peer_alarm3
+wait 1000
+shot peer_banner.bmp
+key peer_stop3
+wait 200
+expect idle

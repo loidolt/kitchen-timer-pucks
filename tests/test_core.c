@@ -1,5 +1,6 @@
 #include "kt/alarm.h"
 #include "kt/button.h"
+#include "kt/chime.h"
 #include "kt/format.h"
 #include "kt/timer.h"
 #include "kt_test.h"
@@ -509,6 +510,75 @@ static void test_dial_steps(void)
     CHECK_EQ(v, 0);
 }
 
+// ---- Chimes / synth ---------------------------------------------------------------
+
+static size_t render_all(const kt_note_t *n, size_t count, int volume, int *peak)
+{
+    static kt_synth_t s;
+    static int16_t buf[512];
+    kt_synth_start(&s, n, count, 16000, volume);
+    size_t total = 0, got;
+    *peak = 0;
+    while ((got = kt_synth_render(&s, buf, 512)) > 0) {
+        for (size_t i = 0; i < got; i++) {
+            const int a = buf[i] < 0 ? -buf[i] : buf[i];
+            if (a > *peak) *peak = a;
+        }
+        total += got;
+        if (total > 16000 * 10) break;  // must finish well before 10 s
+    }
+    return total;
+}
+
+static void test_chimes_render_and_finish(void)
+{
+    for (unsigned i = 0; i < KT_CHIME_COUNT; i++) {
+        const kt_chime_t *c = kt_chime(i);
+        int peak;
+        const size_t frames = render_all(c->notes, c->count, 100, &peak);
+        const uint32_t ms = kt_synth_length_ms(c->notes, c->count);
+        CHECK(frames > 0);
+        CHECK(frames < 16000 * 4);  // under 4 s
+        // Rendered length matches the declared length within a few ms.
+        const long diff = (long)(frames * 1000 / 16000) - (long)ms;
+        CHECK(diff > -5 && diff < 5);
+        CHECK(peak > 8000);   // audible
+        CHECK(peak < 32700);  // limiter: no hard clipping
+    }
+    CHECK(kt_chime(5) == kt_chime(1));  // wraps
+}
+
+static void test_chimes_differ(void)
+{
+    // Different note sequences or rhythms for every pair.
+    for (unsigned a = 0; a < KT_CHIME_COUNT; a++) {
+        for (unsigned b = a + 1; b < KT_CHIME_COUNT; b++) {
+            const kt_chime_t *x = kt_chime(a), *y = kt_chime(b);
+            CHECK(x->count != y->count || memcmp(x->notes, y->notes, x->count * sizeof(kt_note_t)) != 0);
+        }
+    }
+}
+
+static void test_synth_volume_and_click(void)
+{
+    const kt_chime_t *c = kt_chime(0);
+    int loud, soft, silent;
+    render_all(c->notes, c->count, 100, &loud);
+    render_all(c->notes, c->count, 25, &soft);
+    render_all(c->notes, c->count, 0, &silent);
+    CHECK(soft < loud / 2);
+    CHECK_EQ(silent, 0);
+
+    const kt_note_t click = {2400, 6};
+    int peak;
+    const size_t frames = render_all(&click, 1, 50, &peak);
+    CHECK(frames <= 16000 * 10 / 1000);  // a 6 ms click stays a click, no bell tail
+    CHECK(peak > 0);
+
+    const kt_note_t rest_only = {0, 200};
+    CHECK_EQ(render_all(&rest_only, 1, 100, &peak), 0);
+}
+
 int main(void)
 {
     RUN(test_init_is_idle);
@@ -538,6 +608,9 @@ int main(void)
     RUN(test_format_duration);
     RUN(test_format_clock);
     RUN(test_dial_steps);
+    RUN(test_chimes_render_and_finish);
+    RUN(test_chimes_differ);
+    RUN(test_synth_volume_and_click);
 
     printf("\n%d checks, %d failures\n", kt_test_checks, kt_test_failures);
     return kt_test_failures ? 1 : 0;

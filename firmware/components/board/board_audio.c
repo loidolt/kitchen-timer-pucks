@@ -1,8 +1,7 @@
 // Speaker output: ES8311 codec + NS4150B amp (PA on GPIO46) through the BSP's
-// esp_codec_dev handle. Notes are synthesized (sine with a bell-like decay); the codec
-// and amp are opened per pattern and closed afterwards to save power.
+// esp_codec_dev handle. Notes are synthesized by the shared bell synth (kt/chime.h); the
+// codec and amp are opened per pattern and closed afterwards to save power.
 
-#include <math.h>
 #include <string.h>
 
 #include "board.h"
@@ -28,35 +27,17 @@ static int s_volume;
 static volatile uint32_t s_generation;  // bumped by play/stop; playback aborts on change
 static volatile bool s_busy;
 
-static bool synth_note(const board_note_t *n, uint32_t gen)
+// Render the pattern with the shared bell synth (core/src/chime.c) in small chunks, so
+// a new play() or stop() cuts in within ~16 ms.
+static void play_pattern(const board_note_t *notes, size_t count, uint32_t gen)
 {
+    static kt_synth_t synth;
     static int16_t buf[CHUNK];
-    const int total = (int)((uint32_t)n->dur_ms * SAMPLE_RATE / 1000);
-    const int attack = SAMPLE_RATE / 200;   // 5 ms
-    const int release = SAMPLE_RATE / 100;  // 10 ms, avoids clicks
-    const float tau = (float)total / 3.0f;
-    const float w = 2.0f * (float)M_PI * (float)n->freq_hz / SAMPLE_RATE;
-    float phase = 0;
-
-    for (int i = 0; i < total;) {
-        if (s_generation != gen) return false;
-        const int len = total - i < CHUNK ? total - i : CHUNK;
-        for (int k = 0; k < len; k++, i++) {
-            float a = 0;
-            if (n->freq_hz) {
-                a = expf(-(float)i / tau);
-                if (i < attack) a *= (float)i / attack;
-                if (total - i < release) a *= (float)(total - i) / release;
-                // Fundamental plus a quiet octave partial: rounder than a bare sine.
-                a *= 0.8f * sinf(phase) + 0.2f * sinf(2.0f * phase);
-                phase += w;
-                if (phase > 2.0f * (float)M_PI) phase -= 2.0f * (float)M_PI;
-            }
-            buf[k] = (int16_t)(a * 30000.0f);
-        }
-        esp_codec_dev_write(s_spk, buf, len * (int)sizeof(int16_t));
+    kt_synth_start(&synth, notes, count, SAMPLE_RATE, 100);  // loudness: codec volume
+    size_t got;
+    while (s_generation == gen && (got = kt_synth_render(&synth, buf, CHUNK)) > 0) {
+        esp_codec_dev_write(s_spk, buf, (int)(got * sizeof(int16_t)));
     }
-    return true;
 }
 
 static void audio_task(void *arg)
@@ -85,9 +66,7 @@ static void audio_task(void *arg)
         };
         if (esp_codec_dev_open(s_spk, &fs) == ESP_CODEC_DEV_OK) {
             esp_codec_dev_set_out_vol(s_spk, volume);
-            for (size_t i = 0; i < count; i++) {
-                if (!synth_note(&notes[i], gen)) break;
-            }
+            play_pattern(notes, count, gen);
             esp_codec_dev_close(s_spk);
         } else {
             ESP_LOGE(TAG, "codec open failed");

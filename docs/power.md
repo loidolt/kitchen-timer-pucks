@@ -4,7 +4,7 @@
 
 | State | Screen | CPU | Polling | Leaves it |
 |-------|--------|-----|---------|-----------|
-| On the dock | per screen policy (docs/ui.md) | awake, no light sleep (power is free; USB console works) | buttons 20 Hz / 10 Hz idle | lifting it |
+| On the dock | per screen policy (docs/ui.md) | awake, no light sleep (power is free; USB console works); radio on to hear other pucks (setting OTHER PUCKS) | buttons 20 Hz / 10 Hz idle | lifting it |
 | Interacting / alarm | on | awake, 240 MHz | 20 Hz | 30 s without touch or press |
 | Timer running, nobody touching | on, 70 % | **light sleep** between 1 Hz redraws, 40–240 MHz | 20 Hz | timer ends, touch, press |
 | Idle off the dock | 100 %, 35 % at 30 s, off at 2 min | light sleep, controller at 4 Hz when the screen is off | 10 Hz, IMU 10 Hz | pickup (motion), touch, PWR, docking |

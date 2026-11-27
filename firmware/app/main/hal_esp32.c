@@ -14,6 +14,7 @@
 #include "hal.h"
 #include "lvgl.h"
 #include "net_time.h"
+#include "peers.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -31,6 +32,10 @@ static nvs_handle_t s_nvs;
 static float s_gx, s_gy, s_gz;
 static int64_t s_imu_read_us, s_last_motion_us;
 static bool s_face_down, s_imu_primed, s_flipped;
+static int64_t s_face_down_since_us = -1;
+static bool s_peer_listen_wanted, s_peer_listening;
+
+#define FLIP_DWELL_US (700 * 1000)  // face down this long before it counts
 
 #define IMU_PERIOD_US (100 * 1000)
 #define MOTION_G 0.12f
@@ -69,7 +74,7 @@ static void hold(esp_pm_lock_handle_t lock, bool *held, bool want)
 static void pm_update(void)
 {
     const bool active = s_activity == HAL_ACT_ACTIVE;
-    hold(s_lock_awake, &s_awake_held, active || s_power.vbus || net_time_busy());
+    hold(s_lock_awake, &s_awake_held, active || s_power.vbus || net_time_busy() || peers_busy());
     hold(s_lock_fast, &s_fast_held, active);
 }
 
@@ -158,7 +163,7 @@ static void load_puck_config(void)
             if (nvs_get_u8(h, "chime", &u8) == ESP_OK) s_cfg.chime = u8;
             if (nvs_get_u8(h, "h24", &u8) == ESP_OK) s_cfg.clock_24h = u8;
             if (nvs_get_u8(h, "flip", &u8) == ESP_OK) s_cfg.flip_gesture = u8;
-            if (nvs_get_u8(h, "rot", &u8) == ESP_OK) s_auto_rotate = u8;
+            if (nvs_get_u8(h, "rot", &u8) == ESP_OK) s_cfg.auto_rotate = u8;
             len = sizeof tz;
             if (nvs_get_str(h, "tz", tz, &len) != ESP_OK) strcpy(tz, "UTC0");
             len = sizeof ssid;
@@ -172,7 +177,9 @@ static void load_puck_config(void)
     }
     setenv("TZ", tz, 1);
     tzset();
+    s_auto_rotate = s_cfg.auto_rotate;
     net_time_init(ssid, pass);
+    peers_init(s_cfg.id, s_cfg.accent_rgb, s_cfg.chime);
     memset(pass, 0, sizeof pass);
     ESP_LOGI(TAG, "puck %d, accent #%06lX, chime %d, TZ %s, auto-rotate %d, Wi-Fi %s", s_cfg.id,
              (unsigned long)s_cfg.accent_rgb, s_cfg.chime, tz, s_auto_rotate, ssid[0] ? "set" : "none");
@@ -248,14 +255,20 @@ static bool poll_imu(hal_input_t *out)
     s_gy += k * (ay - s_gy);
     s_gz += k * (az - s_gz);
 
-    // Face down / up with hysteresis.
+    // Face down / up with hysteresis, and a dwell so a quick tumble doesn't count.
     if (!s_face_down && s_gz < -0.85f) {
-        s_face_down = true;
-        *out = (hal_input_t){HAL_IN_FACE_DOWN, 0};
-        return true;
+        if (s_face_down_since_us < 0) s_face_down_since_us = now;
+        if (now - s_face_down_since_us >= FLIP_DWELL_US) {
+            s_face_down = true;
+            *out = (hal_input_t){HAL_IN_FACE_DOWN, 0};
+            return true;
+        }
+    } else if (!s_face_down) {
+        s_face_down_since_us = -1;
     }
     if (s_face_down && s_gz > -0.5f) {
         s_face_down = false;
+        s_face_down_since_us = -1;
         *out = (hal_input_t){HAL_IN_FACE_UP, 0};
         return true;
     }
@@ -288,7 +301,20 @@ bool hal_input_poll(hal_input_t *out)
     hal_power_get(&p);  // refreshes the cache at most every 2 s
     net_time_poll(p.vbus);
     blog_tick();
+    peers_poll();
+    // Listen for other pucks only on the dock: the radio costs ~100 mA.
+    const bool listen = s_peer_listen_wanted && p.vbus;
+    if (listen != s_peer_listening) {
+        peers_set_listen(listen);
+        s_peer_listening = listen;
+    }
     pm_update();
+
+    int peer;
+    if (peers_take(&peer)) {
+        *out = (hal_input_t){HAL_IN_PEER, peer};
+        return true;
+    }
 
     int64_t delta_ms;
     if (net_time_take_result(&delta_ms)) {
@@ -412,6 +438,33 @@ bool hal_persist_save(const char *key, const void *buf, size_t len)
     if (!s_nvs) return false;
     if (nvs_set_blob(s_nvs, key, buf, len) != ESP_OK) return false;
     return nvs_commit(s_nvs) == ESP_OK;
+}
+
+// ---- other pucks / rotation -------------------------------------------------------
+
+void hal_peer_announce(bool alarming)
+{
+    peers_announce(alarming);
+}
+
+void hal_peer_listen(bool on)
+{
+    s_peer_listen_wanted = on;
+}
+
+bool hal_peer_get(int id, hal_peer_t *out)
+{
+    return peers_get(id, out);
+}
+
+void hal_set_auto_rotate(bool on)
+{
+    s_auto_rotate = on;
+    if (!on && s_flipped) {
+        s_flipped = false;
+        board_display_flip(false);
+        lv_obj_invalidate(lv_screen_active());
+    }
 }
 
 // ---- identity ---------------------------------------------------------------------

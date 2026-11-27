@@ -16,7 +16,7 @@ Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) on a magnetic charging dock.
 | 1 Timer core | Done: state machine, time math, persistence, button gestures. 27 host tests pass |
 | 2 UI | Direction B "Big Type" built and passing the simulator smoke test. Ported: `firmware/app` builds. **Waiting for hardware test** |
 | 3 Power | Light sleep, SNTP while docked, provisioning, low-battery off, battery log, opt-in rotation. Builds; simulator-tested. **Waiting for hardware test** |
-| 4 Polish | Not started |
+| 4 Polish | Bell chimes per puck, settings screen, alarm sync over ESP-NOW, flip dwell. Builds; simulator-tested. **Waiting for hardware test** |
 
 ## Layout
 
@@ -94,6 +94,8 @@ cmake -S sim -B build/sim -G Ninja && cmake --build build/sim
 | D | dock / undock |
 | M / F / R | motion / flip face-down / rotate 180° |
 | J | clock correction +60 s (SNTP) |
+| P | puck 2's alarm on / off (alarm sync) |
+| N on the ready screen | settings |
 | X | reset (brownout): restores from saved state |
 | `]` `[` `0` | time 4x faster / slower / real time |
 
@@ -264,3 +266,16 @@ No hardware needed. Covered by the host tests.
       Does putting it on the dock also turn it on?
 - [ ] Optional: `auto_rotate=1`, re-provision, turn the puck upside down: the screen flips and
       touches land under the finger. Note anything that is offset.
+
+### Phase 4: polish (`firmware/app`)
+
+- [ ] Each puck plays its own chime (Rise, Ding-dong, Cascade, Knock-knock). Can you tell
+      them apart from the next room? Is the speaker loud and clean enough at LOUD?
+- [ ] BOOT long press on the ready screen opens settings. Each row toggles; ALARM VOLUME plays
+      a preview. Settings stay after unplugging.
+- [ ] FLIP TO PAUSE on: put a running puck face down for a second: it pauses. Face down while
+      it alarms: it dismisses. A quick tumble does nothing.
+- [ ] Alarm sync: two pucks, one on the dock. Let the other one's alarm go off (on the dock
+      or off it): the docked one chimes softly every 8 s and shows "PUCK n IS DONE" in that
+      puck's colour. Dismissing stops it within a few seconds.
+- [ ] With OTHER PUCKS off, nothing happens on the docked puck.

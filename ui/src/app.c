@@ -1,8 +1,10 @@
 #include "app.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "kt/alarm.h"
+#include "kt/chime.h"
 #include "lvgl.h"
 #include "ui.h"
 
@@ -21,27 +23,22 @@ static int s_brightness = -1;
 static bool s_display_on = true;
 static bool s_power_off_sent;
 
-// ---- Chimes -------------------------------------------------------------------------
-// One recognisable pattern per puck (by ear: "which one is going off?"). Placeholder
-// tunes; Phase 4 polishes them.
-
-#define C6 1047
-#define E6 1319
-#define G6 1568
-#define A6 1760
-#define C7 2093
+#define SETTINGS_KEY "settings"
+#define SETTINGS_VERSION 1
+static app_settings_t s_set;
+static bool s_settings_open;
 
 typedef struct {
-    hal_note_t notes[8];
-    size_t count;
-} chime_t;
+    bool active;
+    int64_t first_ms, last_ms, next_chime_ms;
+} peer_t;
+static peer_t s_peer[5];  // index = puck id 1..4
+static int64_t s_next_announce_ms;
+#define ANNOUNCE_EVERY_MS 5000
 
-static const chime_t k_chimes[] = {
-    {{{C6, 180}, {0, 50}, {E6, 180}, {0, 50}, {G6, 400}}, 5},   // rising
-    {{{G6, 260}, {0, 80}, {E6, 500}}, 3},                        // ding-dong
-    {{{G6, 180}, {0, 50}, {E6, 180}, {0, 50}, {C6, 400}}, 5},   // falling
-    {{{A6, 120}, {0, 60}, {A6, 120}, {0, 60}, {C7, 400}}, 5},   // knock-knock-ding
-};
+// ---- Chimes -------------------------------------------------------------------------
+// One recognisable pattern per puck (core/src/chime.c), louder and more often as the
+// alarm goes on.
 
 typedef struct {
     int volume;
@@ -61,16 +58,56 @@ static alarm_step_t alarm_step(kt_alarm_level_t level)
     }
 }
 
-static void play_chime(int volume, int repeats)
+// Alarm volume setting: the escalation schedule above is "loud".
+static int scaled(int volume)
 {
-    const hal_puck_config_t *cfg = hal_puck_config();
-    const chime_t *c = &k_chimes[cfg->chime % (sizeof k_chimes / sizeof k_chimes[0])];
+    static const int pct[3] = {60, 85, 100};
+    return volume * pct[s_set.volume < 3 ? s_set.volume : 1] / 100;
+}
+
+static void play_pattern(const kt_chime_t *c, int volume, int repeats)
+{
     hal_note_t buf[16];
     size_t n = 0;
     for (int r = 0; r < repeats; r++) {
         for (size_t i = 0; i < c->count && n < 16; i++) buf[n++] = c->notes[i];
     }
-    hal_audio_play(buf, n, volume);
+    hal_audio_play(buf, n, scaled(volume));
+}
+
+static void play_chime(int volume, int repeats)
+{
+    play_pattern(kt_chime(hal_puck_config()->chime), volume, repeats);
+}
+
+// Another puck's alarm: its own chime, softly, every few seconds, for a few minutes.
+static void run_peer_sound(int64_t now)
+{
+    if (!s_set.peers || s_timer.state == KT_STATE_ALARMING) return;
+    for (int id = 1; id <= 4; id++) {
+        peer_t *p = &s_peer[id];
+        if (!p->active) continue;
+        if (now - p->last_ms > APP_PEER_EXPIRE_MS) {
+            p->active = false;  // lost its "stopped" message: give up quietly
+            continue;
+        }
+        if (now >= p->next_chime_ms && now - p->first_ms < APP_PEER_CHIME_FOR_MS) {
+            hal_peer_t info = {0};
+            const unsigned chime = hal_peer_get(id, &info) ? info.chime : (unsigned)(id - 1);
+            play_pattern(kt_chime(chime), 25, 1);
+            p->next_chime_ms = now + APP_PEER_CHIME_EVERY_MS;
+            return;  // one at a time
+        }
+    }
+}
+
+static int active_peer(void)
+{
+    if (!s_set.peers) return 0;
+    for (int id = 1; id <= 4; id++) {
+        if (s_peer[id].active) return id;
+    }
+    return 0;
 }
 
 static void run_alarm_sound(int64_t now)
@@ -95,8 +132,14 @@ static void save(int64_t now)
 static void apply_result(unsigned r, int64_t now)
 {
     if (r & KT_R_PERSIST) save(now);
-    if (r & KT_R_ALARM_START) s_next_chime_ms = now;  // first chime right away
-    if (r & KT_R_ALARM_STOP) hal_audio_stop();
+    if (r & KT_R_ALARM_START) {
+        s_next_chime_ms = now;  // first chime right away
+        s_next_announce_ms = now;
+    }
+    if (r & KT_R_ALARM_STOP) {
+        hal_audio_stop();
+        hal_peer_announce(false);
+    }
 }
 
 static void handle(kt_event_type_t type, int32_t arg, int64_t now)
@@ -132,6 +175,7 @@ static screen_t screen_policy(int64_t now, bool vbus)
     case KT_STATE_PAUSED: return (screen_t){true, quiet < APP_RUN_DIM_AFTER_MS ? 100 : 70, false};
     default: break;
     }
+    if (active_peer()) return (screen_t){true, 60, false};  // show which puck is done
     if (vbus) {
         if (quiet < APP_DOCK_FACE_AFTER_MS) return (screen_t){true, 100, false};
         if (quiet < APP_DOCK_OFF_AFTER_MS) return (screen_t){true, 12, true};
@@ -167,7 +211,16 @@ static void build_view(int64_t now)
     s_view.ready_valid = s_timer.state == KT_STATE_RUNNING && hal_time_valid();
     if (s_view.ready_valid) hal_local_hm(s_timer.end_ms, &s_view.ready_hour, &s_view.ready_min);
     s_view.puck = hal_puck_config();
-    s_view.clock_24h = s_view.puck->clock_24h;
+    s_view.clock_24h = s_set.clock_24h;
+    s_view.settings_open = s_settings_open;
+    s_view.settings = s_set;
+    s_view.time_valid = hal_time_valid();
+    s_view.peer_id = active_peer();
+    s_view.peer_accent = 0x888888;
+    if (s_view.peer_id) {
+        hal_peer_t info;
+        if (hal_peer_get(s_view.peer_id, &info)) s_view.peer_accent = info.accent_rgb;
+    }
     hal_power_get(&s_view.power);
     s_view.low_battery = !s_view.power.vbus && s_view.power.battery_pct >= 0 &&
                          s_view.power.battery_pct < APP_LOW_BATTERY_PCT;
@@ -192,10 +245,41 @@ static void interacted(int64_t now)
     s_power_off_sent = false;
 }
 
+static void settings_save(void);
+
 static void handle_input(const hal_input_t *in, int64_t now)
 {
     const bool asleep = !s_display_on || s_view.dock_face;
+    if (s_settings_open) {
+        // Any button closes settings; nothing else happens.
+        if (in->type == HAL_IN_PWR_SHORT || in->type == HAL_IN_PWR_LONG || in->type == HAL_IN_BOOT_SHORT ||
+            in->type == HAL_IN_BOOT_LONG) {
+            s_settings_open = false;
+            settings_save();
+            interacted(now);
+            return;
+        }
+    }
     switch (in->type) {
+    case HAL_IN_BOOT_LONG:
+        if (!asleep && is_ready_state(s_timer.state)) s_settings_open = true;
+        break;
+    case HAL_IN_PEER: {
+        const int id = abs(in->arg);
+        if (id < 1 || id > 4 || id == hal_puck_config()->id) break;
+        peer_t *p = &s_peer[id];
+        if (in->arg > 0) {
+            if (!p->active) {
+                p->first_ms = now;
+                p->next_chime_ms = now;
+            }
+            p->active = true;
+            p->last_ms = now;
+        } else {
+            p->active = false;
+        }
+        break;
+    }
     case HAL_IN_PWR_SHORT:
     case HAL_IN_BOOT_SHORT:
         if (asleep && s_timer.state != KT_STATE_ALARMING) break;  // first press only wakes
@@ -212,7 +296,7 @@ static void handle_input(const hal_input_t *in, int64_t now)
         if (!asleep || s_timer.state == KT_STATE_ALARMING) handle(KT_EV_BUTTON_LONG, 0, now);
         break;
     case HAL_IN_FACE_DOWN:
-        if (hal_puck_config()->flip_gesture) {
+        if (s_set.flip_gesture) {
             if (s_timer.state == KT_STATE_ALARMING) handle(KT_EV_DISMISS, 0, now);
             else if (s_timer.state == KT_STATE_RUNNING) handle(KT_EV_PAUSE, 0, now);
         }
@@ -251,6 +335,15 @@ static void tick_cb(lv_timer_t *t)
 
     if (s_timer.state == KT_STATE_RUNNING && now - s_last_save_ms >= RUNNING_SAVE_EVERY_MS) save(now);
     run_alarm_sound(now);
+    run_peer_sound(now);
+    if (s_timer.state == KT_STATE_ALARMING && now >= s_next_announce_ms) {
+        hal_peer_announce(true);  // repeated so pucks that dock later still hear it
+        s_next_announce_ms = now + ANNOUNCE_EVERY_MS;
+    }
+    if (s_settings_open && (now - s_last_interaction_ms > APP_SETTINGS_CLOSE_AFTER_MS || !is_ready_state(s_timer.state))) {
+        s_settings_open = false;
+        settings_save();
+    }
 
     const bool interacting = now - s_last_interaction_ms < INTERACTION_ACTIVE_MS;
     if (s_timer.state == KT_STATE_ALARMING || interacting) hal_set_activity(HAL_ACT_ACTIVE);
@@ -275,6 +368,91 @@ static void tick_cb(lv_timer_t *t)
     ui_update(&s_view);
 }
 
+// ---- Settings ---------------------------------------------------------------------
+
+static void settings_apply(void)
+{
+    hal_set_auto_rotate(s_set.auto_rotate);
+    hal_peer_listen(s_set.peers);
+}
+
+static void settings_load(void)
+{
+    const hal_puck_config_t *cfg = hal_puck_config();
+    const app_settings_t defaults = {
+        .version = SETTINGS_VERSION,
+        .clock_24h = cfg->clock_24h,
+        .flip_gesture = cfg->flip_gesture,
+        .volume = APP_VOL_NORMAL,
+        .auto_rotate = cfg->auto_rotate,
+        .peers = 1,
+    };
+    app_settings_t saved;
+    if (hal_persist_load(SETTINGS_KEY, &saved, sizeof saved) && saved.version == SETTINGS_VERSION &&
+        saved.volume <= APP_VOL_LOUD) {
+        s_set = saved;
+    } else {
+        s_set = defaults;
+    }
+    settings_apply();
+}
+
+static void settings_save(void)
+{
+    hal_persist_save(SETTINGS_KEY, &s_set, sizeof s_set);
+    settings_apply();
+}
+
+void app_settings_open(void)
+{
+    if (!is_ready_state(s_timer.state)) return;
+    s_settings_open = true;
+    app_wake();
+}
+
+void app_settings_close(void)
+{
+    s_settings_open = false;
+    settings_save();
+    app_wake();
+}
+
+void app_settings_cycle(app_setting_t which)
+{
+    switch (which) {
+    case APP_SET_CLOCK_24H: s_set.clock_24h = !s_set.clock_24h; break;
+    case APP_SET_FLIP: s_set.flip_gesture = !s_set.flip_gesture; break;
+    case APP_SET_AUTO_ROTATE: s_set.auto_rotate = !s_set.auto_rotate; break;
+    case APP_SET_PEERS: s_set.peers = !s_set.peers; break;
+    case APP_SET_VOLUME:
+        s_set.volume = (uint8_t)((s_set.volume + 1) % 3);
+        play_chime(75, 1);  // preview at a typical alarm level
+        break;
+    default: return;
+    }
+    settings_save();
+    app_wake();
+}
+
+const char *app_setting_label(app_setting_t which)
+{
+    static const char *k[APP_SET_COUNT] = {"24-HOUR CLOCK", "ALARM VOLUME", "FLIP TO PAUSE", "AUTO-ROTATE", "OTHER PUCKS"};
+    return which < APP_SET_COUNT ? k[which] : "";
+}
+
+const char *app_setting_value(app_setting_t which)
+{
+    static const char *vol[3] = {"SOFT", "NORMAL", "LOUD"};
+    switch (which) {
+    case APP_SET_CLOCK_24H: return s_set.clock_24h ? "ON" : "OFF";
+    case APP_SET_FLIP: return s_set.flip_gesture ? "ON" : "OFF";
+    case APP_SET_AUTO_ROTATE: return s_set.auto_rotate ? "ON" : "OFF";
+    case APP_SET_PEERS: return s_set.peers ? "ON" : "OFF";
+    case APP_SET_VOLUME: return vol[s_set.volume < 3 ? s_set.volume : 1];
+    default: return "";
+    }
+}
+
 // ---- Public -----------------------------------------------------------------------
 
 void app_init(void)
@@ -285,8 +463,11 @@ void app_init(void)
         !kt_timer_restore(&s_timer, &snap, now, hal_time_valid())) {
         kt_timer_init(&s_timer, 0, now);
     }
-    if (s_timer.state == KT_STATE_ALARMING) s_next_chime_ms = now;
+    if (s_timer.state == KT_STATE_ALARMING) s_next_chime_ms = s_next_announce_ms = now;
     s_last_save_ms = now;
+    s_settings_open = false;
+    memset(s_peer, 0, sizeof s_peer);
+    settings_load();
     interacted(now);
     s_brightness = -1;
     s_display_on = true;

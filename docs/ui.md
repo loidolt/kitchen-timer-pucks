@@ -18,8 +18,45 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 | Dock face | idle on the dock for 10 s | any touch wakes | wakes only |
 | Off | idle 2 min off the dock, 5 min on it | any touch wakes | wakes only |
 
+| Settings | BOOT long press on the ready screen | tap a row to toggle / cycle; DONE | closes |
+
 PWR long press (1.5 s) cancels a run or dismisses an alarm. BOOT short: +1 min while
 running/paused/alarming, otherwise starts the ready time.
+
+## Settings (saved on the puck; override the provisioned defaults)
+
+| Row | Values | Notes |
+|-----|--------|-------|
+| 24-HOUR CLOCK | ON / OFF | "ready 18:42" vs "ready 6:42" |
+| ALARM VOLUME | SOFT / NORMAL / LOUD | 60 / 85 / 100 % of the escalation schedule. Plays a preview |
+| FLIP TO PAUSE | ON / OFF | face down for 0.7 s: pauses a run, dismisses an alarm |
+| AUTO-ROTATE | ON / OFF | flips the screen when held upside down (verify on hardware) |
+| OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
+
+Settings close after 30 s, on any button, or when an alarm starts.
+
+## Chimes (core/src/chime.c)
+
+Bell synth: four partials (1, 2, 2.76, 5.4 x), each note rings past the next one.
+Pentatonic, so two pucks ringing together still sound fine.
+
+| Puck | Name | Pattern |
+|------|------|---------|
+| 1 | Rise | C E G C, even steps up |
+| 2 | Ding-dong | E C, slow doorbell |
+| 3 | Cascade | A G E C, quick run down |
+| 4 | Knock-knock | G G D, da-da-DING |
+
+Listen on the Mac: `build/sim/puck_sim --headless --run "chimewav 0 rise.wav"` (each file
+plays the pattern at gentle, urgent and full volume).
+
+## Alarm sync
+
+When a puck's alarm goes off it broadcasts over ESP-NOW (channel 1), repeating every 5 s
+until dismissed. Pucks **on the dock** listen (the radio costs ~100 mA, free on the dock).
+They play the ringing puck's own chime at low volume every 8 s for up to 3 min, and show
+a "PUCK 3 IS DONE" pill in its colour. If the stop message is lost, they give up after 15 s
+of silence. Never needed for the timers to work.
 
 ## Screen policy (app.c)
 

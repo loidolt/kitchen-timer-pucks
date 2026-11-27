@@ -38,13 +38,15 @@ LV_FONT_DECLARE(kt_text_22);
 #define C_DOCK 0x5E5E5E
 #define C_WARN 0xFF6B6B
 
-typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF } mode_t;
+typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS } mode_t;
 
 static lv_obj_t *s_root, *s_tide, *s_id, *s_hdr, *s_ghost_hi, *s_digits, *s_ghost_lo, *s_drum;
 static lv_obj_t *s_chips, *s_start, *s_unlock_hint, *s_unlock_bar;
 static lv_obj_t *s_primary, *s_primary_lbl, *s_secondary, *s_secondary_lbl;
 static lv_obj_t *s_pair, *s_pair_btn[2], *s_pair_lbl[2], *s_dismiss, *s_dismiss_lbl;
 static lv_obj_t *s_dock_num, *s_dock_batt, *s_shield;
+static lv_obj_t *s_set_info, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
+static lv_obj_t *s_banner, *s_banner_lbl;
 
 static mode_t s_mode = M_NONE;
 static uint32_t s_accent;
@@ -214,6 +216,17 @@ static void dismiss_cb(lv_event_t *e)
     app_send(KT_EV_DISMISS, 0);
 }
 
+static void setting_cb(lv_event_t *e)
+{
+    app_settings_cycle((app_setting_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void settings_done_cb(lv_event_t *e)
+{
+    (void)e;
+    app_settings_close();
+}
+
 // The shield sits on the top layer and eats touches: on a dark/dock screen a touch only
 // wakes it; on a locked running screen only a swipe up from the bottom unlocks.
 static void shield_cb(lv_event_t *e)
@@ -338,6 +351,36 @@ static void build(const app_view_t *v)
     s_dock_batt = label(s_root, &kt_text_26, 0x8A8A8A);
     lv_obj_align(s_dock_batt, LV_ALIGN_TOP_MID, 0, 330);
 
+    // Settings: one big row per setting; tap to toggle or cycle.
+    s_set_info = label(s_root, &kt_text_22, 0x8A8A8A);
+    lv_obj_align(s_set_info, LV_ALIGN_TOP_LEFT, 22, 56);
+    for (int i = 0; i < APP_SET_COUNT; i++) {
+        lv_obj_t *l;
+        s_set_row[i] = button(s_root, 16, 88 + i * 58, W - 32, 50, &kt_text_26, &l);
+        lv_obj_set_style_radius(s_set_row[i], 14, 0);
+        style_filled(s_set_row[i], l, C_CHIP, C_TEXT);
+        lv_label_set_text(l, app_setting_label((app_setting_t)i));
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 14, 0);
+        s_set_val[i] = label(s_set_row[i], &kt_text_26, s_accent);
+        lv_obj_align(s_set_val[i], LV_ALIGN_RIGHT_MID, -14, 0);
+        lv_obj_add_event_cb(s_set_row[i], setting_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+    lv_obj_t *dl;
+    s_set_done = button(s_root, 16, 386, W - 32, 50, &kt_text_34, &dl);
+    lv_obj_set_style_radius(s_set_done, 14, 0);
+    style_filled(s_set_done, dl, s_accent, 0x000000);
+    lv_label_set_text(dl, "DONE");
+    lv_obj_add_event_cb(s_set_done, settings_done_cb, LV_EVENT_CLICKED, NULL);
+
+    // Another puck's alarm: a pill in that puck's colour.
+    s_banner = box(s_root);
+    lv_obj_set_pos(s_banner, 16, 52);
+    lv_obj_set_size(s_banner, W - 32, 44);
+    lv_obj_set_style_radius(s_banner, 22, 0);
+    lv_obj_set_style_bg_opa(s_banner, LV_OPA_COVER, 0);
+    s_banner_lbl = label(s_banner, &kt_text_26, 0x000000);
+    lv_obj_center(s_banner_lbl);
+
     s_shield = box(lv_layer_top());
     lv_obj_set_size(s_shield, W, H);
     lv_obj_set_clickable(s_shield, true);
@@ -350,6 +393,7 @@ static void build(const app_view_t *v)
 static mode_t mode_for(const app_view_t *v)
 {
     if (v->screen_off && v->state != KT_STATE_ALARMING) return M_OFF;
+    if (v->settings_open) return M_SETTINGS;
     if (v->dock_face) return M_DOCK;
     switch (v->state) {
     case KT_STATE_RUNNING: return tick_before(lv_tick_get(), s_live_until) ? M_RUN_LIVE : M_RUN_LOCKED;
@@ -362,7 +406,7 @@ static mode_t mode_for(const app_view_t *v)
 static void enter_mode(mode_t m)
 {
     const bool ready = m == M_READY, run = m == M_RUN_LOCKED || m == M_RUN_LIVE, alarm = m == M_ALARM;
-    const bool dock = m == M_DOCK, off = m == M_OFF;
+    const bool dock = m == M_DOCK, off = m == M_OFF, set = m == M_SETTINGS;
 
     lv_obj_set_style_bg_color(s_root, alarm ? lv_color_hex(s_accent) : lv_color_black(), 0);
     show(s_id, !dock && !off);
@@ -372,7 +416,10 @@ static void enter_mode(mode_t m)
     show(s_ghost_hi, ready);
     show(s_ghost_lo, ready);
     show(s_drum, ready);
-    show(s_digits, !dock && !off);
+    show(s_digits, !dock && !off && !set);
+    show(s_set_info, set);
+    for (int i = 0; i < APP_SET_COUNT; i++) show(s_set_row[i], set);
+    show(s_set_done, set);
     show(s_chips, ready);
     show(s_start, ready);
     show(s_unlock_hint, m == M_RUN_LOCKED);
@@ -513,7 +560,25 @@ void ui_update(const app_view_t *v)
         set_text(s_dock_batt, 4, buf);
         break;
     }
+    case M_SETTINGS: {
+        snprintf(buf, sizeof buf, "PUCK %d  -  %d%%  -  CLOCK %s", v->puck->id, v->power.battery_pct,
+                 v->time_valid ? "OK" : "NOT SET");
+        set_text(s_set_info, 4, buf);
+        set_text(s_hdr, 3, "SETTINGS");
+        lv_obj_set_style_text_color(s_hdr, lv_color_hex(s_accent), 0);
+        for (int i = 0; i < APP_SET_COUNT; i++) lv_label_set_text(s_set_val[i], app_setting_value((app_setting_t)i));
+        break;
+    }
     default: break;
+    }
+
+    const bool banner = v->peer_id && m != M_ALARM && m != M_SETTINGS && m != M_OFF;
+    show(s_banner, banner);
+    if (m == M_READY) show(s_ghost_hi, !banner);  // the banner sits where the ghost value is
+    if (banner) {
+        lv_obj_set_style_bg_color(s_banner, lv_color_hex(v->peer_accent), 0);
+        snprintf(buf, sizeof buf, "PUCK %d IS DONE", v->peer_id);
+        set_text(s_banner_lbl, 5, buf);
     }
 }
 

@@ -44,6 +44,7 @@ static int key_watch(void *user, SDL_Event *e)
     case SDLK_RIGHTBRACKET: name = "faster"; break;
     case SDLK_LEFTBRACKET: name = "slower"; break;
     case SDLK_0: name = "realtime"; break;
+    case SDLK_p: name = "peer_toggle"; break;
     case SDLK_h: name = "help"; break;
     default: return 0;
     }

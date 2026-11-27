@@ -12,6 +12,7 @@
 #include "driver/i2c_master.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
+#include "kt/chime.h"
 #include "lvgl.h"
 
 #ifdef __cplusplus
@@ -120,10 +121,7 @@ esp_err_t board_rtc_set(int64_t utc_s);
 
 // ---- Audio (ES8311 + NS4150B speaker amp) -----------------------------------------
 
-typedef struct {
-    uint16_t freq_hz;  // 0 = rest
-    uint16_t dur_ms;
-} board_note_t;
+typedef kt_note_t board_note_t;  // core/include/kt/chime.h
 
 esp_err_t board_audio_init(void);
 // Replace whatever is playing. Notes are copied (max 32).

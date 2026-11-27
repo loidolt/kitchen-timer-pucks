@@ -11,6 +11,7 @@
 #include <SDL2/SDL.h>
 
 #include "app.h"
+#include "kt/chime.h"
 #include "hal.h"
 #include "sim.h"
 
@@ -36,6 +37,9 @@ static bool s_display_on = true;
 static lv_obj_t *s_overlay;
 static hal_activity_t s_activity = HAL_ACT_ACTIVE;
 static int s_power_offs;
+static int s_announces;
+static bool s_peer_listen, s_peer_alarm[5], s_auto_rotate;
+static hal_peer_t s_peer_info[5];
 
 static SDL_AudioDeviceID s_audio;
 
@@ -179,6 +183,18 @@ bool sim_control(const char *n)
         s_brightness = 100;
         if (s_overlay) overlay_apply();
         app_init();
+    } else if (!strncmp(n, "peer_alarm", 10) || !strncmp(n, "peer_stop", 9) || !strcmp(n, "peer_toggle")) {
+        // Fake another puck: peer_alarm3 / peer_stop3 (default 2); messages only arrive
+        // while listening, as on the device.
+        const bool toggle = !strcmp(n, "peer_toggle");
+        const char *num = n + (n[5] == 'a' ? 10 : 9);
+        const int id = toggle ? 2 : (*num ? atoi(num) : 2);
+        if (id < 1 || id > 4) return false;
+        const bool on = toggle ? !s_peer_alarm[id] : n[5] == 'a';
+        s_peer_alarm[id] = on;
+        s_peer_info[id] = (hal_peer_t){.accent_rgb = k_accents[id - 1], .chime = (uint8_t)(id - 1)};
+        if (s_peer_listen) push(HAL_IN_PEER, on ? id : -id);
+        else printf("[sim] peer %d message ignored: not listening\n", id);
     } else if (!strcmp(n, "battery_low")) {
         s_battery = 4;  // 3336 mV in the sim's model: below the critical level
         push(HAL_IN_BATTERY, 0);
@@ -213,6 +229,8 @@ void sim_print_help(void)
            "  D      dock / undock    M  motion (pickup)\n"
            "  F      flip face down/up R  rotate 180\n"
            "  J      clock jump +60 s (SNTP correction)\n"
+           "  P      puck 2's alarm on / off (alarm sync)\n"
+           "  N      BOOT long: settings (on the ready screen)\n"
            "  X      reset (brownout): restores from saved state\n"
            "  ] [ 0  time faster x4 / slower / real time\n"
            "  H      this help\n"
@@ -275,6 +293,11 @@ void hal_power_off(void)
     printf("[sim] power off requested\n");
 }
 
+int sim_announce_count(void)
+{
+    return s_announces;
+}
+
 int sim_power_off_count(void)
 {
     return s_power_offs;
@@ -316,29 +339,16 @@ void hal_audio_play(const hal_note_t *notes, size_t count, int volume)
 {
     printf("[sim] chime: %zu notes, volume %d\n", count, volume);
     if (!s_audio) return;
-
-    size_t total = 0;
-    for (size_t i = 0; i < count; i++) total += (size_t)notes[i].dur_ms * SR / 1000;
-    int16_t *pcm = calloc(total ? total : 1, sizeof(int16_t));
+    // Same synth as the firmware (core/src/chime.c), so what you hear is what she hears.
+    const uint32_t ms = kt_synth_length_ms(notes, count);
+    const size_t total = (size_t)ms * SR / 1000 + SR / 10;
+    int16_t *pcm = calloc(total, sizeof(int16_t));
     if (!pcm) return;
-
-    // Same synthesis as firmware/components/board/board_audio.c.
-    size_t pos = 0;
-    const float gain = (float)volume / 100.0f;
-    for (size_t i = 0; i < count; i++) {
-        const int n = (int)((uint32_t)notes[i].dur_ms * SR / 1000);
-        const float tau = (float)n / 3.0f, w = 2.0f * (float)M_PI * notes[i].freq_hz / SR;
-        for (int k = 0; k < n; k++, pos++) {
-            if (!notes[i].freq_hz) continue;
-            float a = expf(-(float)k / tau);
-            if (k < SR / 200) a *= (float)k / (SR / 200);
-            if (n - k < SR / 100) a *= (float)(n - k) / (SR / 100);
-            a *= 0.8f * sinf(w * k) + 0.2f * sinf(2 * w * k);
-            pcm[pos] = (int16_t)(a * gain * 24000.0f);
-        }
-    }
+    static kt_synth_t synth;
+    kt_synth_start(&synth, notes, count, SR, volume);
+    const size_t got = kt_synth_render(&synth, pcm, total);
     SDL_ClearQueuedAudio(s_audio);
-    SDL_QueueAudio(s_audio, pcm, (Uint32)(total * sizeof(int16_t)));
+    SDL_QueueAudio(s_audio, pcm, (Uint32)(got * sizeof(int16_t)));
     free(pcm);
 }
 
@@ -382,6 +392,31 @@ bool hal_persist_save(const char *key, const void *buf, size_t len)
     const bool ok = fwrite(buf, 1, len, f) == len;
     fclose(f);
     return ok;
+}
+
+// ---- HAL: other pucks -------------------------------------------------------------
+
+void hal_peer_announce(bool alarming)
+{
+    s_announces++;
+    printf("[sim] announce: alarm %s\n", alarming ? "going" : "stopped");
+}
+
+void hal_peer_listen(bool on)
+{
+    s_peer_listen = on;
+}
+
+bool hal_peer_get(int id, hal_peer_t *out)
+{
+    if (id < 1 || id > 4 || !s_peer_info[id].accent_rgb) return false;
+    *out = s_peer_info[id];
+    return true;
+}
+
+void hal_set_auto_rotate(bool on)
+{
+    s_auto_rotate = on;
 }
 
 // ---- HAL: identity ----------------------------------------------------------------

@@ -6,6 +6,8 @@
 
 #include "net_time.h"
 
+#include "radio.h"
+
 #include <string.h>
 #include <sys/time.h>
 
@@ -27,7 +29,7 @@ static const char *TAG = "net_time";
 typedef enum { NT_IDLE, NT_RUNNING } nt_state_t;
 
 static char s_ssid[33], s_pass[64];
-static bool s_configured, s_stack_up;
+static bool s_configured, s_handlers;
 static nt_state_t s_state = NT_IDLE;
 static int64_t s_started_us, s_next_us;
 static volatile bool s_synced;      // set by the SNTP callback
@@ -68,7 +70,6 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     (void)data;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) esp_wifi_connect();
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED && s_state == NT_RUNNING) esp_wifi_connect();
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Wi-Fi up, asking NTP");
@@ -77,39 +78,26 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static bool stack_up(void)
-{
-    if (s_stack_up) return true;
-    if (esp_netif_init() != ESP_OK) return false;
-    esp_err_t e = esp_event_loop_create_default();
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return false;
-    esp_netif_create_default_wifi_sta();
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&init) != ESP_OK) return false;
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);  // credentials come from the puck partition
-    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
-    s_stack_up = true;
-    return true;
-}
-
 static void start_sync(void)
 {
-    if (!stack_up()) {
-        ESP_LOGE(TAG, "network stack init failed");
+    if (!radio_acquire(RADIO_NTP)) {
         s_next_us = esp_timer_get_time() + RETRY_AFTER_US;
         return;
+    }
+    if (!s_handlers) {
+        esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, on_wifi, NULL);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
+        s_handlers = true;
     }
     wifi_config_t wc = {0};
     memcpy(wc.sta.ssid, s_ssid, strlen(s_ssid));
     memcpy(wc.sta.password, s_pass, strlen(s_pass));
-    esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     s_synced = false;
     s_state = NT_RUNNING;
     s_started_us = esp_timer_get_time();
     ESP_LOGI(TAG, "sync: joining \"%s\"", s_ssid);
-    esp_wifi_start();
+    esp_wifi_connect();  // the radio is already started (radio.c)
 }
 
 static void stop_sync(bool ok)
@@ -119,7 +107,9 @@ static void stop_sync(bool ok)
         esp_netif_sntp_deinit();
         s_sntp_on = false;
     }
-    esp_wifi_stop();
+    esp_wifi_disconnect();
+    radio_release(RADIO_NTP);  // stops Wi-Fi unless ESP-NOW still uses it
+    radio_park_channel();      // ESP-NOW listeners are on a fixed channel
     s_next_us = esp_timer_get_time() + (ok ? SYNC_EVERY_US : RETRY_AFTER_US);
 }
 
