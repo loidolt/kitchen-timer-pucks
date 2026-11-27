@@ -1,0 +1,544 @@
+#include "kt/alarm.h"
+#include "kt/button.h"
+#include "kt/format.h"
+#include "kt/timer.h"
+#include "kt_test.h"
+
+int kt_test_failures = 0;
+int kt_test_checks = 0;
+
+// 2026-12-24 18:00:00 UTC, in ms.
+static const int64_t T0 = 1798135200000LL;
+#define S(x) ((int64_t)(x) * 1000)
+#define MIN(x) S((x) * 60)
+
+static unsigned ev(kt_timer_t *t, kt_event_type_t type, int32_t arg, int64_t now)
+{
+    return kt_timer_event(t, type, arg, now);
+}
+
+// ---- State machine ----------------------------------------------------------------
+
+static void test_init_is_idle(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0), 0);
+    CHECK_EQ(kt_timer_progress_permille(&t, T0), 0);
+}
+
+static void test_button_only_flow(void)
+{
+    // Set -> run -> pause -> resume -> alarm -> dismiss -> idle, button alone.
+    kt_timer_t t;
+    kt_timer_init(&t, 180, T0);
+
+    ev(&t, KT_EV_BUTTON, 0, T0);  // idle -> setting, preloaded with last
+    CHECK_EQ(t.state, KT_STATE_SETTING);
+    CHECK_EQ(t.set_s, 180);
+
+    unsigned r = ev(&t, KT_EV_BUTTON, 0, T0 + S(1));  // start
+    CHECK_EQ(t.state, KT_STATE_RUNNING);
+    CHECK(r & KT_R_PERSIST);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0 + S(1)), S(180));
+
+    ev(&t, KT_EV_BUTTON, 0, T0 + S(61));  // pause after 60 s
+    CHECK_EQ(t.state, KT_STATE_PAUSED);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0 + S(500)), S(120));  // frozen
+
+    ev(&t, KT_EV_BUTTON, 0, T0 + S(1000));  // resume much later
+    CHECK_EQ(t.state, KT_STATE_RUNNING);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0 + S(1000)), S(120));
+
+    r = ev(&t, KT_EV_TICK, 0, T0 + S(1119));
+    CHECK_EQ(t.state, KT_STATE_RUNNING);
+    CHECK_EQ(kt_timer_display_s(&t, T0 + S(1119)), 1);
+
+    r = ev(&t, KT_EV_TICK, 0, T0 + S(1120));
+    CHECK_EQ(t.state, KT_STATE_ALARMING);
+    CHECK(r & KT_R_ALARM_START);
+    CHECK(r & KT_R_PERSIST);
+
+    r = ev(&t, KT_EV_BUTTON, 0, T0 + S(1130));
+    CHECK_EQ(t.state, KT_STATE_DISMISSED);
+    CHECK(r & KT_R_ALARM_STOP);
+
+    ev(&t, KT_EV_TICK, 0, T0 + S(1130) + KT_DISMISSED_TIMEOUT_MS - 1);
+    CHECK_EQ(t.state, KT_STATE_DISMISSED);
+    ev(&t, KT_EV_TICK, 0, T0 + S(1130) + KT_DISMISSED_TIMEOUT_MS);
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+    CHECK_EQ(t.last_s, 180);
+}
+
+static void test_setting_default_and_edit(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_EDIT, 0, T0);
+    CHECK_EQ(t.state, KT_STATE_SETTING);
+    CHECK_EQ(t.set_s, 300);  // default 5 min with no history
+
+    ev(&t, KT_EV_SET_DURATION, 600, T0);
+    CHECK_EQ(t.set_s, 600);
+    ev(&t, KT_EV_ADJUST, -30, T0);
+    CHECK_EQ(t.set_s, 570);
+    ev(&t, KT_EV_ADJUST, -100000, T0);
+    CHECK_EQ(t.set_s, 0);
+
+    unsigned r = ev(&t, KT_EV_BUTTON, 0, T0);  // can't start zero
+    CHECK(r & KT_R_IGNORED);
+    CHECK_EQ(t.state, KT_STATE_SETTING);
+
+    ev(&t, KT_EV_SET_DURATION, 999999, T0);
+    CHECK_EQ(t.set_s, KT_MAX_DURATION_S);
+}
+
+static void test_setting_timeout_resets_on_edit(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_EDIT, 0, T0);
+    ev(&t, KT_EV_ADJUST, 10, T0 + KT_SETTING_TIMEOUT_MS - 1000);  // touching refreshes
+    ev(&t, KT_EV_TICK, 0, T0 + KT_SETTING_TIMEOUT_MS + 1000);
+    CHECK_EQ(t.state, KT_STATE_SETTING);
+    ev(&t, KT_EV_TICK, 0, T0 + 2 * KT_SETTING_TIMEOUT_MS);
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+}
+
+static void test_presets_start_directly(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);  // preset chip from idle
+    CHECK_EQ(t.state, KT_STATE_RUNNING);
+    CHECK_EQ(t.last_s, 600);
+
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_EDIT, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);  // preset chip from setter overrides dial
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0), S(60));
+
+    kt_timer_init(&t, 0, T0);
+    unsigned r = ev(&t, KT_EV_START, 0, T0);
+    CHECK(r & KT_R_IGNORED);
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+}
+
+static void test_repeat_last(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    unsigned r = ev(&t, KT_EV_REPEAT_LAST, 0, T0);
+    CHECK(r & KT_R_IGNORED);  // nothing to repeat
+
+    kt_timer_init(&t, 420, T0);
+    ev(&t, KT_EV_REPEAT_LAST, 0, T0);
+    CHECK_EQ(t.state, KT_STATE_RUNNING);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0), S(420));
+}
+
+static void test_add_time_running_and_paused(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);
+    ev(&t, KT_EV_ADD_TIME, 60, T0 + S(30));
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0 + S(30)), S(90));
+    CHECK_EQ(t.total_ms, S(120));
+    CHECK_EQ(t.last_s, 60);  // adding time doesn't change "repeat last"
+
+    ev(&t, KT_EV_PAUSE, 0, T0 + S(40));
+    ev(&t, KT_EV_ADD_TIME, 300, T0 + S(50));
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0 + S(50)), S(380));
+    CHECK_EQ(t.total_ms, S(420));
+
+    unsigned r = ev(&t, KT_EV_ADD_TIME, -5, T0 + S(50));
+    CHECK(r & KT_R_IGNORED);
+}
+
+static void test_add_time_is_capped(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, KT_MAX_DURATION_S - 10, T0);
+    ev(&t, KT_EV_ADD_TIME, 300, T0);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0), S(KT_MAX_DURATION_S));
+}
+
+static void test_snooze_from_alarm(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);
+    ev(&t, KT_EV_TICK, 0, T0 + S(600));
+    CHECK_EQ(t.state, KT_STATE_ALARMING);
+
+    unsigned r = ev(&t, KT_EV_ADD_TIME, 60, T0 + S(610));  // "+1 min"
+    CHECK_EQ(t.state, KT_STATE_RUNNING);
+    CHECK(r & KT_R_ALARM_STOP);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0 + S(610)), S(60));
+    CHECK_EQ(t.last_s, 600);  // snooze keeps the original for "repeat last"
+    CHECK_EQ(kt_timer_progress_permille(&t, T0 + S(640)), 500);
+}
+
+static void test_expiry_detected_on_any_event(void)
+{
+    // A button press that arrives after the end (no tick in between, e.g. after a long
+    // light sleep) must see the alarm first, then act on it.
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);
+    unsigned r = ev(&t, KT_EV_BUTTON, 0, T0 + S(65));
+    CHECK(r & KT_R_ALARM_START);
+    CHECK(r & KT_R_ALARM_STOP);
+    CHECK_EQ(t.state, KT_STATE_DISMISSED);
+    CHECK_EQ(t.alarm_start_ms, T0 + S(60));
+}
+
+static void test_long_press_cancels(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);
+    ev(&t, KT_EV_BUTTON_LONG, 0, T0 + S(5));
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+
+    ev(&t, KT_EV_START, 60, T0);
+    ev(&t, KT_EV_PAUSE, 0, T0 + S(5));
+    ev(&t, KT_EV_BUTTON_LONG, 0, T0 + S(6));
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+
+    ev(&t, KT_EV_START, 60, T0);
+    ev(&t, KT_EV_TICK, 0, T0 + S(60));
+    unsigned r = ev(&t, KT_EV_BUTTON_LONG, 0, T0 + S(61));  // long press also dismisses
+    CHECK_EQ(t.state, KT_STATE_DISMISSED);
+    CHECK(r & KT_R_ALARM_STOP);
+}
+
+static void test_invalid_events_are_flagged(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    CHECK(ev(&t, KT_EV_PAUSE, 0, T0) & KT_R_IGNORED);
+    CHECK(ev(&t, KT_EV_DISMISS, 0, T0) & KT_R_IGNORED);
+    CHECK(ev(&t, KT_EV_ADJUST, 10, T0) & KT_R_IGNORED);
+    CHECK_EQ(ev(&t, KT_EV_TICK, 0, T0), KT_R_NONE);
+    ev(&t, KT_EV_START, 60, T0);
+    CHECK(ev(&t, KT_EV_RESUME, 0, T0) & KT_R_IGNORED);
+    CHECK(ev(&t, KT_EV_SET_DURATION, 5, T0) & KT_R_IGNORED);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0), S(60));
+}
+
+// ---- Time math --------------------------------------------------------------------
+
+static void test_display_rounds_up(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 10, T0);
+    CHECK_EQ(kt_timer_display_s(&t, T0), 10);
+    CHECK_EQ(kt_timer_display_s(&t, T0 + 1), 10);
+    CHECK_EQ(kt_timer_display_s(&t, T0 + 999), 10);
+    CHECK_EQ(kt_timer_display_s(&t, T0 + 1000), 9);
+    CHECK_EQ(kt_timer_display_s(&t, T0 + 9999), 1);
+    CHECK_EQ(kt_timer_display_s(&t, T0 + 10000), 0);
+}
+
+static void test_progress(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 100, T0);
+    CHECK_EQ(kt_timer_progress_permille(&t, T0), 0);
+    CHECK_EQ(kt_timer_progress_permille(&t, T0 + S(25)), 250);
+    CHECK_EQ(kt_timer_progress_permille(&t, T0 + S(100)), 1000);
+    CHECK_EQ(kt_timer_progress_permille(&t, T0 + S(500)), 1000);
+}
+
+static void test_time_jump_keeps_remaining(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);
+    // SNTP says the clock was 45 s slow: clock steps forward 45 s.
+    const int64_t delta = S(45);
+    kt_timer_time_jump(&t, delta);
+    CHECK_EQ(kt_timer_remaining_ms(&t, T0 + S(100) + delta), S(500));
+    ev(&t, KT_EV_TICK, 0, T0 + S(599) + delta);
+    CHECK_EQ(t.state, KT_STATE_RUNNING);
+}
+
+static void test_overdue_and_alarm_levels(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);
+    ev(&t, KT_EV_TICK, 0, T0 + S(62));  // tick arrived 2 s late
+    CHECK_EQ(kt_timer_overdue_ms(&t, T0 + S(62)), S(2));
+
+    CHECK_EQ(kt_alarm_level(-1), KT_ALARM_SILENT);
+    CHECK_EQ(kt_alarm_level(0), KT_ALARM_GENTLE);
+    CHECK_EQ(kt_alarm_level(S(19)), KT_ALARM_GENTLE);
+    CHECK_EQ(kt_alarm_level(S(20)), KT_ALARM_NOTICE);
+    CHECK_EQ(kt_alarm_level(S(60)), KT_ALARM_URGENT);
+    CHECK_EQ(kt_alarm_level(MIN(5)), KT_ALARM_MAX);
+    CHECK_EQ(kt_alarm_level(MIN(30)), KT_ALARM_REMINDER);
+    CHECK_EQ(kt_alarm_level(MIN(61)), KT_ALARM_SILENT);
+}
+
+// ---- Persistence ------------------------------------------------------------------
+
+static void test_restore_running_resumes(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);
+    kt_timer_save(&t, T0, &s);
+
+    // Brownout; boots 90 s later.
+    CHECK(kt_timer_restore(&r, &s, T0 + S(90), true));
+    CHECK_EQ(r.state, KT_STATE_RUNNING);
+    CHECK_EQ(kt_timer_remaining_ms(&r, T0 + S(90)), S(510));
+    CHECK_EQ(r.last_s, 600);
+    CHECK_EQ(kt_timer_progress_permille(&r, T0 + S(300)), 500);
+}
+
+static void test_restore_running_past_end_alarms(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);
+    kt_timer_save(&t, T0, &s);
+
+    CHECK(kt_timer_restore(&r, &s, T0 + MIN(4), true));
+    CHECK_EQ(r.state, KT_STATE_ALARMING);
+    CHECK_EQ(kt_timer_overdue_ms(&r, T0 + MIN(4)), MIN(3));  // "done 3 min ago"
+}
+
+static void test_restore_running_without_clock_pauses(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);
+    kt_timer_save(&t, T0 + S(100), &s);  // periodic save while running
+
+    CHECK(kt_timer_restore(&r, &s, 0, false));  // RTC lost: clock reads ~1970
+    CHECK_EQ(r.state, KT_STATE_PAUSED);
+    CHECK_EQ(kt_timer_remaining_ms(&r, 0), S(500));
+}
+
+static void test_restore_clock_went_backwards_pauses(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);
+    kt_timer_save(&t, T0, &s);
+    // "Valid" clock that is a year behind would mean a 1-year timer. Refuse.
+    CHECK(kt_timer_restore(&r, &s, T0 - S(365LL * 86400), true));
+    CHECK_EQ(r.state, KT_STATE_PAUSED);
+    CHECK_EQ(kt_timer_remaining_ms(&r, 0), S(600));
+}
+
+static void test_restore_paused_alarming_and_transients(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);
+    ev(&t, KT_EV_PAUSE, 0, T0 + S(100));
+    kt_timer_save(&t, T0 + S(100), &s);
+    CHECK(kt_timer_restore(&r, &s, T0 + MIN(60), true));
+    CHECK_EQ(r.state, KT_STATE_PAUSED);
+    CHECK_EQ(kt_timer_remaining_ms(&r, T0 + MIN(60)), S(500));
+
+    ev(&t, KT_EV_RESUME, 0, T0 + S(100));
+    ev(&t, KT_EV_TICK, 0, T0 + S(600));
+    CHECK_EQ(t.state, KT_STATE_ALARMING);
+    kt_timer_save(&t, T0 + S(600), &s);
+    CHECK(kt_timer_restore(&r, &s, T0 + S(700), true));
+    CHECK_EQ(r.state, KT_STATE_ALARMING);
+    CHECK_EQ(kt_timer_overdue_ms(&r, T0 + S(700)), S(100));
+
+    kt_timer_init(&t, 120, T0);
+    ev(&t, KT_EV_EDIT, 0, T0);
+    kt_timer_save(&t, T0, &s);
+    CHECK(kt_timer_restore(&r, &s, T0, true));
+    CHECK_EQ(r.state, KT_STATE_IDLE);  // half-set times are not restored
+    CHECK_EQ(r.last_s, 120);
+}
+
+static void test_restore_rejects_corruption(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 600, T0);
+    kt_timer_save(&t, T0, &s);
+
+    kt_saved_t bad = s;
+    bad.end_ms += 1;  // bit rot
+    CHECK(!kt_timer_restore(&r, &bad, T0, true));
+    CHECK_EQ(r.state, KT_STATE_IDLE);
+
+    bad = s;
+    bad.version = 99;
+    CHECK(!kt_timer_restore(&r, &bad, T0, true));
+
+    kt_saved_t zero;
+    memset(&zero, 0, sizeof(zero));  // empty NVS blob
+    CHECK(!kt_timer_restore(&r, &zero, T0, true));
+}
+
+// ---- Button -----------------------------------------------------------------------
+
+static void test_button_short_and_long(void)
+{
+    kt_button_t b;
+    kt_button_init(&b, 30, 1500);
+    int64_t t = 1000;
+
+    CHECK_EQ(kt_button_update(&b, true, t), KT_BTN_NONE);  // first sample: not yet stable
+    CHECK_EQ(kt_button_update(&b, true, t + 50), KT_BTN_NONE);
+    CHECK(kt_button_is_down(&b));
+    CHECK_EQ(kt_button_update(&b, false, t + 300), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, false, t + 350), KT_BTN_SHORT);  // fires on release
+    CHECK_EQ(kt_button_update(&b, false, t + 400), KT_BTN_NONE);
+
+    t = 5000;
+    kt_button_update(&b, true, t);
+    kt_button_update(&b, true, t + 50);
+    CHECK_EQ(kt_button_update(&b, true, t + 1450), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, true, t + 1500), KT_BTN_LONG);  // fires while held
+    CHECK_EQ(kt_button_update(&b, true, t + 3000), KT_BTN_NONE);  // only once
+    kt_button_update(&b, false, t + 3050);
+    CHECK_EQ(kt_button_update(&b, false, t + 3100), KT_BTN_NONE);  // no short after long
+}
+
+static void test_button_ignores_bounce(void)
+{
+    kt_button_t b;
+    kt_button_init(&b, 30, 1500);
+    // Bounce: raw toggles faster than the debounce time.
+    CHECK_EQ(kt_button_update(&b, true, 0), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, false, 10), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, true, 20), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, false, 25), KT_BTN_NONE);
+    CHECK(!kt_button_is_down(&b));
+    CHECK_EQ(kt_button_update(&b, false, 100), KT_BTN_NONE);
+    CHECK(!kt_button_is_down(&b));
+}
+
+// ---- Formatting and dial ----------------------------------------------------------
+
+static void test_format_duration(void)
+{
+    char buf[16];
+    kt_format_duration(0, buf, sizeof buf);
+    CHECK_STR(buf, "0:00");
+    kt_format_duration(5, buf, sizeof buf);
+    CHECK_STR(buf, "0:05");
+    kt_format_duration(245, buf, sizeof buf);
+    CHECK_STR(buf, "4:05");
+    kt_format_duration(3599, buf, sizeof buf);
+    CHECK_STR(buf, "59:59");
+    kt_format_duration(3600, buf, sizeof buf);
+    CHECK_STR(buf, "1:00");
+    kt_format_duration(5401, buf, sizeof buf);  // 1:30:01 -> rounds up
+    CHECK_STR(buf, "1:31");
+    kt_format_duration(KT_MAX_DURATION_S, buf, sizeof buf);
+    CHECK_STR(buf, "24:00");
+    CHECK(kt_duration_shows_hours(3600));
+    CHECK(!kt_duration_shows_hours(3599));
+}
+
+static void test_format_clock(void)
+{
+    char buf[16];
+    kt_format_clock(18, 42, true, buf, sizeof buf);
+    CHECK_STR(buf, "18:42");
+    kt_format_clock(18, 42, false, buf, sizeof buf);
+    CHECK_STR(buf, "6:42");
+    kt_format_clock(0, 5, false, buf, sizeof buf);
+    CHECK_STR(buf, "12:05");
+    kt_format_clock(7, 5, true, buf, sizeof buf);
+    CHECK_STR(buf, "07:05");
+}
+
+static void test_dial_steps(void)
+{
+    CHECK_EQ(kt_dial_step(0, +1), 10);
+    CHECK_EQ(kt_dial_step(0, -1), 0);
+    CHECK_EQ(kt_dial_step(110, +1), 120);
+    CHECK_EQ(kt_dial_step(120, +1), 150);
+    CHECK_EQ(kt_dial_step(120, -1), 110);
+    CHECK_EQ(kt_dial_step(600, +1), 660);
+    CHECK_EQ(kt_dial_step(600, -1), 570);
+    CHECK_EQ(kt_dial_step(3600, +1), 3900);
+    CHECK_EQ(kt_dial_step(3600, -1), 3540);
+    CHECK_EQ(kt_dial_step(10800, +1), 11700);
+    CHECK_EQ(kt_dial_step(10800, -1), 10500);
+    CHECK_EQ(kt_dial_step(KT_MAX_DURATION_S, +1), KT_MAX_DURATION_S);
+    CHECK_EQ(kt_dial_step(125, +1), 150);  // off-grid snaps
+    CHECK_EQ(kt_dial_step(125, -1), 120);
+
+    // Walking up then down returns to the start, and never gets stuck.
+    int32_t v = 0;
+    int steps = 0;
+    while (v < KT_MAX_DURATION_S && steps < 1000) {
+        int32_t n = kt_dial_step(v, +1);
+        CHECK(n > v);
+        v = n;
+        steps++;
+    }
+    CHECK_EQ(v, KT_MAX_DURATION_S);
+    CHECK(steps < 200);  // 0 -> 24 h in a sane number of detents
+    while (v > 0) {
+        int32_t n = kt_dial_step(v, -1);
+        if (!(n < v)) {
+            CHECK(n < v);
+            break;
+        }
+        v = n;
+    }
+    CHECK_EQ(v, 0);
+}
+
+int main(void)
+{
+    RUN(test_init_is_idle);
+    RUN(test_button_only_flow);
+    RUN(test_setting_default_and_edit);
+    RUN(test_setting_timeout_resets_on_edit);
+    RUN(test_presets_start_directly);
+    RUN(test_repeat_last);
+    RUN(test_add_time_running_and_paused);
+    RUN(test_add_time_is_capped);
+    RUN(test_snooze_from_alarm);
+    RUN(test_expiry_detected_on_any_event);
+    RUN(test_long_press_cancels);
+    RUN(test_invalid_events_are_flagged);
+    RUN(test_display_rounds_up);
+    RUN(test_progress);
+    RUN(test_time_jump_keeps_remaining);
+    RUN(test_overdue_and_alarm_levels);
+    RUN(test_restore_running_resumes);
+    RUN(test_restore_running_past_end_alarms);
+    RUN(test_restore_running_without_clock_pauses);
+    RUN(test_restore_clock_went_backwards_pauses);
+    RUN(test_restore_paused_alarming_and_transients);
+    RUN(test_restore_rejects_corruption);
+    RUN(test_button_short_and_long);
+    RUN(test_button_ignores_bounce);
+    RUN(test_format_duration);
+    RUN(test_format_clock);
+    RUN(test_dial_steps);
+
+    printf("\n%d checks, %d failures\n", kt_test_checks, kt_test_failures);
+    return kt_test_failures ? 1 : 0;
+}

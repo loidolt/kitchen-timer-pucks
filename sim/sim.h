@@ -1,0 +1,31 @@
+// Simulator controls on top of the fake HAL.
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "hal.h"
+#include "lvgl.h"
+
+typedef struct {
+    int puck_id;            // 1..4
+    const char *state_dir;  // where persisted state lives
+    bool headless;          // virtual time, no SDL audio
+    bool fresh;             // wipe persisted state at start
+} sim_options_t;
+
+void sim_init(const sim_options_t *opt, lv_display_t *disp);
+
+// Advance time. Interactive: call every loop (real time x speed). Headless: explicit.
+void sim_update_realtime(void);
+void sim_advance_ms(int64_t ms);
+uint32_t sim_lv_tick(void);  // for lv_tick_set_cb
+
+// Named controls, shared by the keyboard and the headless script:
+// pwr pwr_long boot boot_long dock undock dock_toggle motion face_down face_up flip
+// rotate jump reset faster slower realtime
+bool sim_control(const char *name);
+
+int sim_speed(void);
+void sim_status(char *buf, size_t n);
+void sim_print_help(void);

@@ -1,0 +1,82 @@
+# End-to-end flow through the Big Type screen (ui/src/ui_bigtype.c).
+# Run: build/sim/puck_sim --headless --fresh --script sim/scripts/smoke.txt
+# Touch coordinates are screen pixels on the 368x448 layout.
+wait 200
+expect idle
+shot ready.bmp
+
+# PWR on the ready screen starts the time shown (5:00 default = "repeat last")
+key pwr
+expect running
+key pwr
+expect paused
+key pwr
+expect running
+key pwr_long
+expect idle
+
+# Touch: drum swipe opens the setter, a chip sets 10 min, START runs it
+drag 184 250 184 160 400
+expect setting
+tap 212 363
+tap 184 417
+expect running
+wait 61000
+shot running_locked.bmp
+
+# Locked: a tap where PAUSE would be does nothing; swipe up from the bottom unlocks
+tap 184 318
+expect running
+drag 184 425 184 320 300
+tap 184 318
+expect paused
+shot paused.bmp
+tap 184 322
+expect running
+
+# Brownout mid-run: state comes back from "flash"
+key reset
+wait 100
+expect running
+
+# Runs out: alarm; +5 min by touch snoozes
+wait 540000
+expect alarming
+wait 3000
+shot alarm.bmp
+tap 270 257
+expect running
+
+# Alarm again; the big pad dismisses; back to ready after 5 s
+wait 301000
+expect alarming
+tap 184 369
+expect dismissed
+wait 6000
+expect idle
+
+# Reset while alarming: the alarm resumes after boot
+key pwr
+wait 601000
+expect alarming
+key reset
+wait 100
+expect alarming
+key pwr
+expect dismissed
+
+# Screen off after 2 min idle: the first PWR press only wakes, the second starts
+wait 130000
+key pwr
+expect idle
+key pwr
+expect running
+key pwr_long
+expect idle
+
+# On the dock: dim face after 10 s; PWR wakes without starting
+key dock
+wait 12000
+shot dock.bmp
+key pwr
+expect idle

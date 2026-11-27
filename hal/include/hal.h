@@ -1,0 +1,121 @@
+// Hardware abstraction used by the UI and app logic.
+//
+// Two implementations: firmware/app (ESP32-S3 board) and sim/ (SDL desktop simulator).
+// Display drawing and touch go through LVGL directly; LVGL is itself the abstraction
+// there. Everything else the UI needs from the device goes through this header.
+//
+// All functions are called from the UI thread (the LVGL task) unless noted.
+
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---- Time -------------------------------------------------------------------------
+
+// Wall-clock UTC milliseconds since the Unix epoch. The timer core's only clock.
+int64_t hal_now_ms(void);
+
+// False until the clock is known good (RTC valid or SNTP synced). The UI hides
+// "ready at" while false.
+bool hal_time_valid(void);
+
+// Local time-of-day for a UTC instant (applies the configured time zone and DST).
+void hal_local_hm(int64_t utc_ms, int *hour, int *minute);
+
+// ---- Input events -----------------------------------------------------------------
+
+typedef enum {
+    HAL_IN_NONE = 0,
+    HAL_IN_PWR_SHORT,     // primary button, short press
+    HAL_IN_PWR_LONG,      // primary button, held ~1.5 s
+    HAL_IN_BOOT_SHORT,    // secondary button
+    HAL_IN_BOOT_LONG,
+    HAL_IN_DOCKED,        // VBUS appeared
+    HAL_IN_UNDOCKED,      // VBUS went away
+    HAL_IN_MOTION,        // puck moved (picked up, nudged)
+    HAL_IN_FACE_DOWN,     // lying screen-down (flip gesture)
+    HAL_IN_FACE_UP,
+    HAL_IN_ROTATION,      // arg = hal_rotation_t the UI should use
+    HAL_IN_TIME_JUMP,     // wall clock stepped; arg = delta in seconds
+    HAL_IN_BATTERY,       // battery/charge status changed; re-read hal_power_get()
+} hal_input_type_t;
+
+typedef struct {
+    hal_input_type_t type;
+    int32_t arg;
+} hal_input_t;
+
+// Non-blocking. Returns false when the queue is empty.
+bool hal_input_poll(hal_input_t *out);
+
+// ---- Power ------------------------------------------------------------------------
+
+typedef struct {
+    bool vbus;           // on the dock / USB
+    bool charging;
+    bool charge_done;
+    bool battery_present;
+    int battery_pct;     // 0..100, -1 if unknown
+    int battery_mv;
+} hal_power_t;
+
+void hal_power_get(hal_power_t *out);
+
+// What the app is doing, so the board can choose sleep depth and polling rate.
+typedef enum {
+    HAL_ACT_ACTIVE,    // user interacting or alarm sounding: full rate
+    HAL_ACT_RUNNING,   // timer running, nobody touching: 1 Hz redraw, light sleep
+    HAL_ACT_IDLE,      // nothing running: slow polling, screen may be off
+} hal_activity_t;
+
+void hal_set_activity(hal_activity_t a);
+
+// Turn the whole puck off (AXP2101). Never called while a timer is running.
+void hal_power_off(void);
+
+// ---- Display ----------------------------------------------------------------------
+
+typedef enum { HAL_ROT_0 = 0, HAL_ROT_180 = 2 } hal_rotation_t;
+
+void hal_display_set_brightness(int pct);  // 0..100
+void hal_display_set_on(bool on);          // off: panel blank and asleep, touch ignored
+
+// ---- Audio ------------------------------------------------------------------------
+
+typedef struct {
+    uint16_t freq_hz;   // 0 = rest
+    uint16_t dur_ms;
+} hal_note_t;
+
+// Play a note sequence at volume 0..100, replacing whatever is playing. The pattern is
+// copied. Called from the UI thread; playback runs elsewhere.
+void hal_audio_play(const hal_note_t *notes, size_t count, int volume);
+void hal_audio_stop(void);
+bool hal_audio_busy(void);
+
+// ---- Persistence ------------------------------------------------------------------
+
+bool hal_persist_load(const char *key, void *buf, size_t len);
+bool hal_persist_save(const char *key, const void *buf, size_t len);
+
+// ---- Per-puck identity (provisioned into NVS) -------------------------------------
+
+typedef struct {
+    uint8_t id;             // 1..4, shown on screen
+    uint32_t accent_rgb;    // 0xRRGGBB
+    uint8_t chime;          // index of this puck's chime pattern
+    bool clock_24h;
+    bool flip_gesture;      // flip face-down to pause/dismiss (off by default)
+} hal_puck_config_t;
+
+const hal_puck_config_t *hal_puck_config(void);
+
+#ifdef __cplusplus
+}
+#endif

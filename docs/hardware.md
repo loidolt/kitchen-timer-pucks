@@ -1,0 +1,128 @@
+# Hardware reference: Waveshare ESP32-S3-Touch-AMOLED-1.8 (SKU 29957)
+
+Every pin below cites its source. Where sources disagree or say nothing, it is marked
+**VERIFY** and gets an item in the Phase 0 hardware checklist.
+
+## Sources
+
+| Tag | Source | Version / date read |
+|-----|--------|---------------------|
+| [SCH] | Schematic PDF, `https://files.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.8/ESP32-S3-Touch-AMOLED-1.8.pdf` — pin table (top right), "KEYS", "I/O Extensions", "AXP2101", "6/9-Axis" blocks | read 2026-11-27 |
+| [BSP] | Espressif registry component `waveshare/esp32_s3_touch_amoled_1_8` v2.0.3, `include/bsp/esp32_s3_touch_amoled_1_8.h` and `esp32_s3_touch_amoled_1_8.c` | v2.0.3 |
+| [ARD] | `waveshareteam/ESP32-S3-Touch-AMOLED-1.8` repo, `examples/arduino-v2/libraries/Mylibrary/pin_config.h` | commit 01fd320 (2026-11-18) |
+| [PMU] | same repo, `examples/esp-idf/90_axp2101_pmu/main/port_axp2101.cpp` (vendored XPowersLib) | commit 01fd320 |
+| [DOCS] | `https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.8`, sections "Version Compatibility Notes", "Onboard Resources" | read 2026-11-27 |
+
+## Board revision
+
+[DOCS] lists two versions, identified by a label on the back:
+
+- **V1**: SH8601 display driver, FT3168 touch. Discontinued.
+- **V2**: CO5300 display driver, CST820 touch. Shipping since 2026-05-30.
+
+The brief says CO5300 + CST820, so we target **V2**. [BSP] probes the touch chip at runtime
+(CST816S driver at 0x15, which also drives CST820, else FT5x06 driver at 0x38 for FT3168) and
+applies a 0x10 X-gap to the panel when the CST8xx is found. We keep that probe.
+
+## ESP32-S3 GPIOs
+
+| GPIO | Function | Source |
+|------|----------|--------|
+| 0 | BOOT button (Key1), 10 kΩ pull-up, **low = pressed**. Strapping pin: held at reset → download mode | [SCH] KEYS |
+| 1 | SD MOSI / CMD | [SCH] table, [BSP] `BSP_SD_CMD` |
+| 2 | SD SCK / CLK | [SCH], [BSP] |
+| 3 | SD MISO / D0 | [SCH], [BSP] |
+| 4 | LCD QSPI SIO0 | [SCH], [BSP] `BSP_LCD_DATA0`, [ARD] |
+| 5 | LCD QSPI SIO1 | [SCH], [BSP], [ARD] |
+| 6 | LCD QSPI SIO2 | [SCH], [BSP], [ARD] |
+| 7 | LCD QSPI SIO3 | [SCH], [BSP], [ARD] |
+| 8 | I2S DSDIN (ESP → codec, speaker data) | [SCH], [BSP] `BSP_I2S_DOUT` |
+| 9 | I2S SCLK (BCLK) | [SCH], [BSP], [ARD] |
+| 10 | I2S ASDOUT (codec → ESP, mic data) | [SCH], [BSP] `BSP_I2S_DSIN` |
+| 11 | LCD QSPI SCL | [SCH], [BSP] `BSP_LCD_PCLK`, [ARD] |
+| 12 | LCD CS | [SCH], [BSP], [ARD] |
+| 13 | LCD TE (tearing effect) | [SCH] table. Not used by [BSP] |
+| 14 | I2C SCL (shared: touch, RTC, IMU, PMIC, codec, expander) | [SCH], [BSP], [ARD] |
+| 15 | I2C SDA (shared) | [SCH], [BSP], [ARD] |
+| 16 | I2S MCLK | [SCH], [BSP], [ARD] |
+| 17 | Free, on header | [SCH] table "OUT" column |
+| 18 | Free, on header | [SCH] table "OUT" column |
+| 19 / 20 | USB D− / D+ | [SCH] |
+| 21 | Touch INT (TP_INT) | [SCH], [BSP] `BSP_LCD_TOUCH_INT`, [ARD] |
+| 43 / 44 | UART0 TX / RX, on header | [SCH] |
+| 45 | I2S LRCK (WS) | [SCH], [BSP], [ARD] |
+| 46 | Speaker amp enable (PA_CTRL, NS4150B) | [SCH], [BSP] `BSP_POWER_AMP_IO`, [ARD] `PA` |
+
+ESP32-S3 RTC-capable GPIOs (deep-sleep wake) are 0–21, so GPIO0, 17, 18 and 21 can wake
+the chip from deep sleep.
+
+## TCA9554 IO expander (I2C 0x20) pins
+
+Address 0x20: A0/A1/A2 tied low [SCH] "I/O Extensions"; [BSP] `ESP_IO_EXPANDER_I2C_TCA9554_ADDRESS_000`.
+
+| EXIO | Function | Direction | Source |
+|------|----------|-----------|--------|
+| 0 | LCD_RESET | out | [SCH] table |
+| 1 | DSI_PWR_EN (display power enable) | out | [SCH] table |
+| 2 | TP_RESET (touch reset) | out | [SCH] table |
+| 3 | RTC_INT (PCF85063 INT) | in | [SCH] table |
+| 4 | SYS_OUT = **PWR button**, **high = pressed** | in | [SCH] table + KEYS block |
+| 5 | AXP_IRQ (AXP2101 IRQ, 10 kΩ pull-up to VCC-RTC) | in | [SCH] table + AXP2101 block |
+| 6 | QMI_INT1 (IMU interrupt 1) | in | [SCH] table + 6/9-Axis block |
+| 7 | SD card CS | out | [SCH] table |
+
+The Waveshare Arduino demos pulse EXIO0, 1, 2 (and 6 in one demo) low then high at
+start-up, as resets and power enable. Driving EXIO6 as an output in that demo looks like a
+demo quirk; we leave EXIO6 as an input.
+
+**The TCA9554 `INT` output (U7 pin 13) is not connected to any ESP32 GPIO.** It has only
+a 10 kΩ pull-up (R24) [SCH] "I/O Extensions". So the PWR button, PMIC IRQ, IMU interrupt
+and RTC interrupt can only be read by polling the expander over I2C. None of them can wake
+the ESP32 from deep sleep as the board ships.
+
+## Buttons
+
+- **PWR** (Key3) [SCH] KEYS: pulls AXP2101 `PWRON` low through 510 Ω. The same node drives
+  a BSS138 inverter, so `SYS_OUT` (EXIO4) goes **high while pressed**. Firmware can read
+  it two ways: poll EXIO4, or read the AXP2101 power-key short/long-press IRQ status
+  ([PMU] enables `XPOWERS_AXP2101_PKEY_SHORT_IRQ | PKEY_LONG_IRQ`). The AXP2101 also uses
+  `PWRON` to power the board on, and a long hold powers it off. The off-time is set in AXP2101
+  registers, and [DOCS] says 6 s. **VERIFY**: confirm we can disable or lengthen long-press
+  power-off so a long hold never kills a running timer.
+- **BOOT** (Key1): GPIO0, low = pressed, direct GPIO, can wake from any sleep.
+
+## I2C bus devices (GPIO14 SCL / GPIO15 SDA)
+
+| Device | Address | Source |
+|--------|---------|--------|
+| TCA9554 expander | 0x20 | [SCH], [BSP] |
+| CST820 touch (V2) | 0x15 | [BSP] via `ESP_LCD_TOUCH_IO_I2C_CST816S_CONFIG` |
+| FT3168 touch (V1) | 0x38 | [BSP] via `ESP_LCD_TOUCH_IO_I2C_FT5x06_CONFIG` |
+| QMI8658 IMU | 0x6B | [SCH] "6/9-Axis" ("0X6B") |
+| AXP2101 PMIC | 0x34 | chip default. **VERIFY** with i2c scan |
+| PCF85063 RTC | 0x51 | chip default. **VERIFY** with i2c scan |
+| ES8311 codec | 0x18 | chip default. **VERIFY** with i2c scan |
+
+## Power
+
+- The PCF85063 RTC is powered from `VCC-RTC` (AXP2101 RTCLDO), so it keeps time while the
+  AXP2101 is "off", as long as the battery is connected. [SCH], [DOCS]
+- VBUS from the pogo connector goes to the AXP2101 `VBUS` pin. [SCH]
+- Battery: MX1.25 2-pin. [DOCS] The Waveshare wiki recommends a "3.85×24×28 400 mAh" cell,
+  which is the same size the brief gives for a "~200 mAh" cell. **VERIFY** the capacity
+  printed on the cell before choosing the charge current.
+- Display power can be cut with EXIO1 (DSI_PWR_EN). The speaker amp can be cut with GPIO46.
+
+## Drivers and libraries (Espressif component registry, checked 2026-11-27)
+
+| Need | Component | Notes |
+|------|-----------|-------|
+| Board bring-up (display, touch, I2C, LVGL port) | `waveshare/esp32_s3_touch_amoled_1_8` 2.0.3 | Needs IDF ≥ 5.3. Waveshare examples target IDF 5.5 |
+| CO5300 panel | `espressif/esp_lcd_co5300` 2.2.0 | pulled in by the BSP |
+| CST820 touch | `espressif/esp_lcd_touch_cst816s` 1.1.2 | pulled in by the BSP |
+| Expander | `espressif/esp_io_expander_tca9554` 2.0.3 | pulled in by the BSP |
+| LVGL 9 + port | `lvgl/lvgl` 9.x, `espressif/esp_lvgl_port` 2.x | |
+| AXP2101 | XPowersLib (C++), vendored by Waveshare's IDF example [PMU] | Not on the registry. Vendor it as a git submodule |
+| QMI8658 | `waveshare/qmi8658` 2.0.2, or `lewisxhe/sensorlib` 0.4.1 | |
+| PCF85063 | `waveshare/pcf85063a` 2.1.0, or SensorLib | |
+| ES8311 | `espressif/esp_codec_dev` (the BSP pins ~1.5) | |

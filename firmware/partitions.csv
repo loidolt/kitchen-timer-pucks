@@ -1,0 +1,7 @@
+# Name,   Type, SubType, Offset,   Size,   Flags
+# nvs:  runtime state (timer snapshot, last duration). Written by the firmware.
+# puck: per-puck identity (id, colour, chime, Wi-Fi, time zone). Written by tools/provision.py.
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  6M,
+puck,     data, nvs,     0x610000, 0x6000,

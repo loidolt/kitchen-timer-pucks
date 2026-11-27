@@ -1,0 +1,506 @@
+// Direction B, "Big Type" (chosen 2026-11-27; mockups: docs/ui.md).
+//
+// Condensed digits fill the width. While running, a tinted tide sinks with the time
+// left. The alarm turns the whole screen the puck's colour. Touch locks while running;
+// swipe up from the bottom edge to unlock. One screen object tree; ui_update() switches
+// what is visible by mode.
+
+#include <stdio.h>
+#include <string.h>
+
+#include "kt/format.h"
+#include "lvgl.h"
+#include "ui.h"
+
+LV_FONT_DECLARE(kt_digits_168);
+LV_FONT_DECLARE(kt_digits_150);
+LV_FONT_DECLARE(kt_digits_56);
+LV_FONT_DECLARE(kt_text_34);
+LV_FONT_DECLARE(kt_text_26);
+LV_FONT_DECLARE(kt_text_22);
+
+#define W 368
+#define H 448
+#define MINUS "\xE2\x88\x92"  // U+2212, a real minus sign
+
+#define DRUM_STEP_PX 36        // finger travel per dial detent
+#define UNLOCK_SWIPE_PX 70     // swipe-up distance that unlocks
+#define UNLOCK_ZONE_Y 330      // the swipe must start below this line
+#define UNLOCK_GRACE_MS 4000   // after starting, touch stays live this long
+#define UNLOCK_HOLD_MS 8000    // after unlocking or touching, stays live this long
+
+#define C_TEXT 0xFFFFFF
+#define C_DIM 0xB0B0B0
+#define C_GHOST 0x6A6A6A
+#define C_HINT 0xC4C4C4
+#define C_CHIP 0x1E1E1E
+#define C_OUTLINE 0x4A4A4A
+#define C_DOCK 0x5E5E5E
+#define C_WARN 0xFF6B6B
+
+typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF } mode_t;
+
+static lv_obj_t *s_root, *s_tide, *s_id, *s_hdr, *s_ghost_hi, *s_digits, *s_ghost_lo, *s_drum;
+static lv_obj_t *s_chips, *s_start, *s_unlock_hint, *s_unlock_bar;
+static lv_obj_t *s_primary, *s_primary_lbl, *s_secondary, *s_secondary_lbl;
+static lv_obj_t *s_pair, *s_pair_btn[2], *s_pair_lbl[2], *s_dismiss, *s_dismiss_lbl;
+static lv_obj_t *s_dock_num, *s_dock_batt, *s_shield;
+
+static mode_t s_mode = M_NONE;
+static uint32_t s_accent;
+static uint32_t s_live_until;  // lv tick ms; running touch is live until then
+static int32_t s_drum_y0, s_drum_base, s_drum_steps;
+static int32_t s_shield_y0;
+static bool s_shield_tracking;
+static char s_cache[8][48];
+
+// ---- small helpers ----------------------------------------------------------------
+
+static bool tick_before(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
+
+static void set_text(lv_obj_t *l, int slot, const char *text)
+{
+    if (strcmp(s_cache[slot], text) == 0) return;
+    snprintf(s_cache[slot], sizeof s_cache[slot], "%s", text);
+    lv_label_set_text(l, text);
+}
+
+static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_label_set_text(l, "");
+    return l;
+}
+
+static lv_obj_t *box(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_scrollable(o, false);
+    return o;
+}
+
+static lv_obj_t *button(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h, const lv_font_t *font,
+                        lv_obj_t **lbl_out)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_style_radius(b, 18, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_center(l);
+    if (lbl_out) *lbl_out = l;
+    return b;
+}
+
+static void style_filled(lv_obj_t *b, lv_obj_t *l, uint32_t bg, uint32_t fg)
+{
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(fg), 0);
+}
+
+static void style_outline(lv_obj_t *b, lv_obj_t *l, uint32_t border, uint32_t fg)
+{
+    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(b, 3, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(border), 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(fg), 0);
+}
+
+static void show(lv_obj_t *o, bool on) { lv_obj_set_hidden(o, !on); }
+
+static void click_tick(void)
+{
+    const hal_note_t n = {2400, 6};
+    hal_audio_play(&n, 1, 12);  // a faint detent click under the finger
+}
+
+static void keep_live(void) { s_live_until = lv_tick_get() + UNLOCK_HOLD_MS; }
+
+// ---- input handlers ---------------------------------------------------------------
+
+static void ensure_setting(void)
+{
+    const kt_state_t st = app_timer()->state;
+    if (st == KT_STATE_IDLE || st == KT_STATE_DISMISSED) app_send(KT_EV_EDIT, 0);
+}
+
+static void drum_cb(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    if (code == LV_EVENT_PRESSED) {
+        ensure_setting();
+        s_drum_y0 = p.y;
+        s_drum_base = app_timer()->set_s;
+        s_drum_steps = 0;
+    } else if (code == LV_EVENT_PRESSING) {
+        // Swipe up = more: the list follows the finger and larger values sit below.
+        const int32_t steps = (s_drum_y0 - p.y) / DRUM_STEP_PX;
+        if (steps == s_drum_steps) return;
+        int32_t v = s_drum_base;
+        for (int32_t i = 0; i < (steps > 0 ? steps : -steps); i++) v = kt_dial_step(v, steps > 0 ? +1 : -1);
+        if (v < 1) v = kt_dial_step(0, +1);
+        s_drum_steps = steps;
+        click_tick();
+        app_send(KT_EV_SET_DURATION, v);
+    }
+}
+
+static const int32_t k_presets[6] = {60, 180, 300, 600, 900, 1800};
+
+static void chip_cb(lv_event_t *e)
+{
+    const int32_t s = (int32_t)(intptr_t)lv_event_get_user_data(e);
+    ensure_setting();
+    app_send(KT_EV_SET_DURATION, s);
+}
+
+static void start_cb(lv_event_t *e)
+{
+    (void)e;
+    s_live_until = lv_tick_get() + UNLOCK_GRACE_MS;
+    app_start_ready();
+}
+
+static void primary_cb(lv_event_t *e)
+{
+    (void)e;
+    keep_live();
+    if (s_mode == M_PAUSED) app_send(KT_EV_RESUME, 0);
+    else if (s_mode == M_RUN_LIVE) app_send(KT_EV_PAUSE, 0);
+}
+
+static void cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    app_send(KT_EV_CANCEL, 0);
+}
+
+static void pair_cb(lv_event_t *e)
+{
+    keep_live();
+    app_send(KT_EV_ADD_TIME, (int32_t)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void dismiss_cb(lv_event_t *e)
+{
+    (void)e;
+    app_send(KT_EV_DISMISS, 0);
+}
+
+// The shield sits on the top layer and eats touches: on a dark/dock screen a touch only
+// wakes it; on a locked running screen only a swipe up from the bottom unlocks.
+static void shield_cb(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    if (s_mode == M_DOCK || s_mode == M_OFF) {
+        if (code == LV_EVENT_PRESSED) app_wake();
+        return;
+    }
+    if (code == LV_EVENT_PRESSED) {
+        s_shield_y0 = p.y;
+        s_shield_tracking = p.y >= UNLOCK_ZONE_Y;
+    } else if (code == LV_EVENT_PRESSING && s_shield_tracking && s_shield_y0 - p.y >= UNLOCK_SWIPE_PX) {
+        s_shield_tracking = false;
+        keep_live();
+        click_tick();
+        app_wake();
+    }
+}
+
+// ---- building ---------------------------------------------------------------------
+
+static void build(const app_view_t *v)
+{
+    s_accent = v->puck->accent_rgb;
+
+    // The pixel shift moves s_root by a few px: what shows behind it must be black too.
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(lv_screen_active(), false);
+
+    s_root = box(lv_screen_active());
+    lv_obj_set_size(s_root, W, H);
+    lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_root, lv_color_black(), 0);
+
+    s_tide = box(s_root);
+    lv_obj_set_width(s_tide, W);
+    lv_obj_set_style_bg_opa(s_tide, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_side(s_tide, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(s_tide, 3, 0);
+
+    s_id = label(s_root, &kt_text_34, s_accent);
+    lv_obj_set_pos(s_id, 22, 10);
+    lv_label_set_text_fmt(s_id, "%d", v->puck->id);
+
+    s_hdr = label(s_root, &kt_text_26, C_DIM);
+    lv_obj_align(s_hdr, LV_ALIGN_TOP_RIGHT, -22, 18);
+
+    s_ghost_hi = label(s_root, &kt_digits_56, C_GHOST);
+    s_digits = label(s_root, &kt_digits_168, C_TEXT);
+    lv_obj_set_style_text_letter_space(s_digits, -2, 0);
+    s_ghost_lo = label(s_root, &kt_digits_56, C_GHOST);
+
+    s_drum = box(s_root);  // invisible drag zone over the ready-screen digits
+    lv_obj_set_pos(s_drum, 0, 50);
+    lv_obj_set_size(s_drum, W, 280);
+    lv_obj_set_clickable(s_drum, true);
+    lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESSING, NULL);
+
+    s_chips = box(s_root);
+    lv_obj_set_pos(s_chips, 16, 340);
+    lv_obj_set_size(s_chips, W - 32, 46);
+    lv_obj_set_flex_flow(s_chips, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(s_chips, 6, 0);
+    static const char *names[6] = {"1", "3", "5", "10", "15", "30"};
+    for (int i = 0; i < 6; i++) {
+        lv_obj_t *l;
+        lv_obj_t *b = button(s_chips, 0, 0, 51, 46, &kt_text_34, &l);
+        lv_obj_set_style_radius(b, 12, 0);
+        style_filled(b, l, C_CHIP, C_TEXT);
+        lv_label_set_text(l, names[i]);
+        lv_obj_add_event_cb(b, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k_presets[i]);
+    }
+
+    lv_obj_t *sl;
+    s_start = button(s_root, 16, 394, W - 32, 46, &kt_text_34, &sl);
+    lv_obj_set_style_radius(s_start, 14, 0);
+    style_filled(s_start, sl, s_accent, 0x000000);
+    lv_label_set_text(sl, "START");
+    lv_obj_add_event_cb(s_start, start_cb, LV_EVENT_CLICKED, NULL);
+
+    s_unlock_hint = label(s_root, &kt_text_22, C_HINT);
+    lv_label_set_text(s_unlock_hint, "swipe up to unlock");
+    lv_obj_align(s_unlock_hint, LV_ALIGN_TOP_MID, 0, 380);
+    s_unlock_bar = box(s_root);
+    lv_obj_set_size(s_unlock_bar, 64, 6);
+    lv_obj_set_pos(s_unlock_bar, (W - 64) / 2, 416);
+    lv_obj_set_style_radius(s_unlock_bar, 3, 0);
+    lv_obj_set_style_bg_opa(s_unlock_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_unlock_bar, lv_color_hex(0x8A8A8A), 0);
+
+    s_primary = button(s_root, 16, 284, W - 32, 76, &kt_text_34, &s_primary_lbl);
+    lv_obj_add_event_cb(s_primary, primary_cb, LV_EVENT_CLICKED, NULL);
+    s_secondary = button(s_root, 16, 372, W - 32, 60, &kt_text_34, &s_secondary_lbl);
+    lv_label_set_text(s_secondary_lbl, "HOLD TO CANCEL");
+    lv_obj_add_event_cb(s_secondary, cancel_cb, LV_EVENT_LONG_PRESSED, NULL);
+
+    s_pair = box(s_root);
+    lv_obj_set_size(s_pair, W - 32, 70);
+    for (int i = 0; i < 2; i++) {
+        s_pair_btn[i] = button(s_pair, i * ((W - 32) / 2 + 5), 0, (W - 32) / 2 - 5, 70, &kt_text_34, &s_pair_lbl[i]);
+        lv_label_set_text(s_pair_lbl[i], i == 0 ? "+1 MIN" : "+5 MIN");
+        lv_obj_add_event_cb(s_pair_btn[i], pair_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(i == 0 ? 60 : 300));
+    }
+
+    s_dismiss = button(s_root, 16, 306, W - 32, 126, &kt_text_34, &s_dismiss_lbl);
+    lv_obj_set_style_radius(s_dismiss, 22, 0);
+    lv_obj_set_style_transform_scale(s_dismiss_lbl, 340, 0);  // ~45 px from the 34 px font
+    lv_obj_set_style_transform_pivot_x(s_dismiss_lbl, lv_pct(50), 0);
+    lv_obj_set_style_transform_pivot_y(s_dismiss_lbl, lv_pct(50), 0);
+    style_filled(s_dismiss, s_dismiss_lbl, 0x000000, s_accent);
+    lv_label_set_text(s_dismiss_lbl, "DISMISS");
+    lv_obj_add_event_cb(s_dismiss, dismiss_cb, LV_EVENT_CLICKED, NULL);
+
+    s_dock_num = label(s_root, &kt_digits_168, C_DOCK);
+    lv_label_set_text_fmt(s_dock_num, "%d", v->puck->id);
+    lv_obj_align(s_dock_num, LV_ALIGN_TOP_MID, 0, 110);
+    s_dock_batt = label(s_root, &kt_text_26, 0x8A8A8A);
+    lv_obj_align(s_dock_batt, LV_ALIGN_TOP_MID, 0, 330);
+
+    s_shield = box(lv_layer_top());
+    lv_obj_set_size(s_shield, W, H);
+    lv_obj_set_clickable(s_shield, true);
+    lv_obj_add_event_cb(s_shield, shield_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_shield, shield_cb, LV_EVENT_PRESSING, NULL);
+}
+
+// ---- per-mode layout --------------------------------------------------------------
+
+static mode_t mode_for(const app_view_t *v)
+{
+    if (v->screen_off && v->state != KT_STATE_ALARMING) return M_OFF;
+    if (v->dock_face) return M_DOCK;
+    switch (v->state) {
+    case KT_STATE_RUNNING: return tick_before(lv_tick_get(), s_live_until) ? M_RUN_LIVE : M_RUN_LOCKED;
+    case KT_STATE_PAUSED: return M_PAUSED;
+    case KT_STATE_ALARMING: return M_ALARM;
+    default: return M_READY;
+    }
+}
+
+static void enter_mode(mode_t m)
+{
+    const bool ready = m == M_READY, run = m == M_RUN_LOCKED || m == M_RUN_LIVE, alarm = m == M_ALARM;
+    const bool dock = m == M_DOCK, off = m == M_OFF;
+
+    lv_obj_set_style_bg_color(s_root, alarm ? lv_color_hex(s_accent) : lv_color_black(), 0);
+    show(s_id, !dock && !off);
+    lv_obj_set_style_text_color(s_id, alarm ? lv_color_black() : lv_color_hex(s_accent), 0);
+    show(s_hdr, !dock && !off);
+    show(s_tide, run || m == M_PAUSED);
+    show(s_ghost_hi, ready);
+    show(s_ghost_lo, ready);
+    show(s_drum, ready);
+    show(s_digits, !dock && !off);
+    show(s_chips, ready);
+    show(s_start, ready);
+    show(s_unlock_hint, m == M_RUN_LOCKED);
+    show(s_unlock_bar, m == M_RUN_LOCKED);
+    show(s_primary, m == M_PAUSED || m == M_RUN_LIVE);
+    show(s_secondary, m == M_PAUSED);
+    show(s_pair, alarm || m == M_RUN_LIVE);
+    show(s_dismiss, alarm);
+    show(s_dock_num, dock);
+    show(s_dock_batt, dock);
+    show(s_shield, m == M_RUN_LOCKED || dock || off);
+
+    lv_obj_set_style_text_font(s_digits, alarm ? &kt_digits_150 : &kt_digits_168, 0);
+    lv_obj_set_style_text_letter_space(s_digits, alarm ? -3 : -2, 0);
+    lv_obj_set_style_text_color(s_digits, alarm ? lv_color_black() : lv_color_hex(m == M_PAUSED ? 0x9E9E9E : C_TEXT), 0);
+    lv_obj_align(s_digits, LV_ALIGN_TOP_MID, 0, alarm ? 56 : m == M_PAUSED ? 70 : ready ? 112 : 96);
+    lv_obj_align(s_ghost_hi, LV_ALIGN_TOP_MID, 0, 50);
+    lv_obj_align(s_ghost_lo, LV_ALIGN_TOP_MID, 0, 274);
+
+    if (m == M_PAUSED) {
+        style_filled(s_primary, s_primary_lbl, s_accent, 0x000000);
+        lv_obj_set_pos(s_primary, 16, 284);
+        lv_obj_set_height(s_primary, 76);
+        lv_label_set_text(s_primary_lbl, "RESUME");
+        style_outline(s_secondary, s_secondary_lbl, C_OUTLINE, 0xD0D0D0);
+    } else if (m == M_RUN_LIVE) {
+        style_filled(s_primary, s_primary_lbl, s_accent, 0x000000);
+        lv_obj_set_pos(s_primary, 16, 284);
+        lv_obj_set_height(s_primary, 68);
+        lv_label_set_text(s_primary_lbl, "PAUSE");
+        lv_obj_set_pos(s_pair, 16, 364);
+        lv_obj_set_height(s_pair, 64);
+        for (int i = 0; i < 2; i++) {
+            lv_obj_set_height(s_pair_btn[i], 64);
+            style_outline(s_pair_btn[i], s_pair_lbl[i], C_OUTLINE, C_TEXT);
+        }
+    } else if (alarm) {
+        lv_obj_set_pos(s_pair, 16, 222);
+        lv_obj_set_height(s_pair, 70);
+        for (int i = 0; i < 2; i++) {
+            lv_obj_set_height(s_pair_btn[i], 70);
+            style_outline(s_pair_btn[i], s_pair_lbl[i], 0x000000, 0x000000);
+        }
+    }
+    for (int i = 0; i < 8; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
+}
+
+// ---- public -----------------------------------------------------------------------
+
+void ui_create(const app_view_t *v)
+{
+    s_mode = M_NONE;
+    s_live_until = lv_tick_get();
+    build(v);
+    ui_update(v);
+}
+
+void ui_update(const app_view_t *v)
+{
+    if (!s_root) return;
+
+    const mode_t m = mode_for(v);
+    if (m != s_mode) {
+        enter_mode(m);
+        s_mode = m;
+    }
+    lv_obj_set_pos(s_root, v->shift_x, v->shift_y);
+
+    char buf[48], t[16];
+    switch (m) {
+    case M_READY: {
+        const int32_t val = v->ready_s;
+        kt_format_duration(val, buf, sizeof buf);
+        set_text(s_digits, 0, buf);
+        const int32_t lo = kt_dial_step(val, -1), hi = kt_dial_step(val, +1);
+        // Smaller value above, larger below: swipe up to add time.
+        if (lo > 0 && lo < val) kt_format_duration(lo, buf, sizeof buf);
+        else buf[0] = 0;
+        set_text(s_ghost_hi, 1, buf);
+        if (hi > val) kt_format_duration(hi, buf, sizeof buf);
+        else buf[0] = 0;
+        set_text(s_ghost_lo, 2, buf);
+        if (!v->power.vbus && v->power.battery_pct >= 0 && v->power.battery_pct < 20) {
+            snprintf(buf, sizeof buf, "battery %d%%", v->power.battery_pct);
+            lv_obj_set_style_text_color(s_hdr, lv_color_hex(C_WARN), 0);
+        } else if (v->state == KT_STATE_DISMISSED) {
+            snprintf(buf, sizeof buf, "DONE");
+            lv_obj_set_style_text_color(s_hdr, lv_color_hex(s_accent), 0);
+        } else {
+            snprintf(buf, sizeof buf, "swipe up / down");
+            lv_obj_set_style_text_color(s_hdr, lv_color_hex(0x8A8A8A), 0);
+        }
+        set_text(s_hdr, 3, buf);
+        break;
+    }
+    case M_RUN_LOCKED:
+    case M_RUN_LIVE:
+    case M_PAUSED: {
+        kt_format_duration(v->display_s, buf, sizeof buf);
+        set_text(s_digits, 0, buf);
+        if (m == M_PAUSED) {
+            snprintf(buf, sizeof buf, "PAUSED");
+            lv_obj_set_style_text_color(s_hdr, lv_color_hex(s_accent), 0);
+        } else if (v->ready_valid) {
+            kt_format_clock(v->ready_hour, v->ready_min, v->clock_24h, t, sizeof t);
+            snprintf(buf, sizeof buf, "ready %s", t);
+            lv_obj_set_style_text_color(s_hdr, lv_color_hex(C_DIM), 0);
+        } else {
+            buf[0] = 0;
+        }
+        set_text(s_hdr, 3, buf);
+        const int32_t h = (1000 - v->progress_pm) * H / 1000;
+        lv_obj_set_height(s_tide, h);
+        lv_obj_set_y(s_tide, H - h);
+        lv_obj_set_style_bg_color(s_tide, m == M_PAUSED ? lv_color_white() : lv_color_hex(s_accent), 0);
+        lv_obj_set_style_bg_opa(s_tide, m == M_PAUSED ? 18 : 51, 0);
+        lv_obj_set_style_border_color(s_tide, lv_color_hex(s_accent), 0);
+        lv_obj_set_style_border_opa(s_tide, m == M_PAUSED ? LV_OPA_TRANSP : 153, 0);
+        break;
+    }
+    case M_ALARM: {
+        const int32_t o = v->overdue_s > 99 * 60 + 59 ? 99 * 60 + 59 : v->overdue_s;
+        snprintf(buf, sizeof buf, MINUS "%d:%02d", (int)(o / 60), (int)(o % 60));
+        set_text(s_digits, 0, buf);
+        set_text(s_hdr, 3, "DONE");
+        lv_obj_set_style_text_color(s_hdr, lv_color_black(), 0);
+        // Gentle blink: full colour and a darker shade, twice a second.
+        const bool phase = (lv_tick_get() / 500) % 2;
+        lv_obj_set_style_bg_color(s_root, phase ? lv_color_darken(lv_color_hex(s_accent), 60) : lv_color_hex(s_accent), 0);
+        break;
+    }
+    case M_DOCK: {
+        if (v->power.charge_done) snprintf(buf, sizeof buf, LV_SYMBOL_CHARGE " full");
+        else snprintf(buf, sizeof buf, LV_SYMBOL_CHARGE " %d %%", v->power.battery_pct);
+        set_text(s_dock_batt, 4, buf);
+        break;
+    }
+    default: break;
+    }
+}
+
+void ui_destroy(void)
+{
+    if (s_shield) lv_obj_delete(s_shield);
+    if (s_root) lv_obj_delete(s_root);
+    s_shield = NULL;
+    s_root = NULL;
+}

@@ -1,0 +1,522 @@
+// Phase 0 bring-up: one test page per peripheral.
+//
+// Navigation: tap the tab names at the top, or long-press BOOT for the next page.
+// Every page and what to check is listed in README.md, "Test on hardware".
+
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "board.h"
+#include "bsp/esp-bsp.h"
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "lvgl.h"
+
+static const char *TAG = "bringup";
+
+enum { PG_INFO, PG_LCD, PG_TOUCH, PG_KEYS, PG_POWER, PG_SOUND, PG_IMU, PG_RTC, PG_COUNT };
+static const char *k_tab_names[PG_COUNT] = {"Info", "LCD", "Touch", "Keys", "Pwr", "Snd", "IMU", "RTC"};
+
+static lv_obj_t *s_tv;
+static lv_obj_t *s_page[PG_COUNT];
+
+#define C_OK lv_color_hex(0x3ddc84)
+#define C_BAD lv_color_hex(0xff5252)
+#define C_DIM lv_color_hex(0x8a8a8a)
+
+// ---- helpers ----------------------------------------------------------------------
+
+static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, const char *text)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_label_set_text(l, text);
+    lv_obj_set_width(l, lv_pct(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    return l;
+}
+
+static lv_obj_t *button(lv_obj_t *parent, const char *text, lv_event_cb_t cb, lv_event_code_t code,
+                        void *user)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, lv_pct(100), 64);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, code, user);
+    return b;
+}
+
+static void column(lv_obj_t *page)
+{
+    lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(page, 10, 0);
+    lv_obj_set_style_pad_all(page, 12, 0);
+}
+
+static const char *ok_str(esp_err_t e) { return e == ESP_OK ? "OK" : esp_err_to_name(e); }
+
+// Rolling event log shared by the Keys and Power pages.
+#define LOG_LINES 7
+static char s_log[LOG_LINES][48];
+static int s_log_head;
+static lv_obj_t *s_keys_log, *s_power_log;
+
+static void log_event(const char *what)
+{
+    const int64_t ms = esp_timer_get_time() / 1000;
+    snprintf(s_log[s_log_head], sizeof s_log[0], "%6.1fs  %s", ms / 1000.0, what);
+    s_log_head = (s_log_head + 1) % LOG_LINES;
+    char buf[LOG_LINES * 48 + 8] = "";
+    for (int i = 0; i < LOG_LINES; i++) {
+        const char *line = s_log[(s_log_head + LOG_LINES - 1 - i) % LOG_LINES];
+        if (!line[0]) continue;
+        strcat(buf, line);
+        strcat(buf, "\n");
+    }
+    if (s_keys_log) lv_label_set_text(s_keys_log, buf);
+    if (s_power_log) lv_label_set_text(s_power_log, buf);
+    ESP_LOGI(TAG, "event: %s", what);
+}
+
+// ---- Info ---------------------------------------------------------------------------
+
+static lv_obj_t *s_info;
+
+static const char *i2c_name(uint8_t a)
+{
+    switch (a) {
+    case BOARD_I2C_ADDR_TOUCH_CST820: return "CST820 touch (V2)";
+    case BOARD_I2C_ADDR_ES8311: return "ES8311 codec";
+    case BOARD_I2C_ADDR_EXPANDER: return "TCA9554 expander";
+    case BOARD_I2C_ADDR_AXP2101: return "AXP2101 PMIC";
+    case BOARD_I2C_ADDR_TOUCH_FT3168: return "FT3168 touch (V1)";
+    case BOARD_I2C_ADDR_PCF85063: return "PCF85063 RTC";
+    case BOARD_I2C_ADDR_QMI8658: return "QMI8658 IMU";
+    default: return "unknown";
+    }
+}
+
+static void info_refresh(void)
+{
+    const board_init_report_t *r = board_init_report();
+    uint8_t found[16];
+    const int n = board_i2c_scan(found, 16);
+    char buf[640];
+    int len = snprintf(buf, sizeof buf,
+                       "Init: exp %s, pmic %s\nrtc %s, imu %s, audio %s\n\nI2C devices (%d):\n",
+                       ok_str(r->expander), ok_str(r->pmic), ok_str(r->rtc), ok_str(r->imu),
+                       ok_str(r->audio), n);
+    for (int i = 0; i < n && len < (int)sizeof buf - 40; i++) {
+        len += snprintf(buf + len, sizeof buf - len, "  0x%02X  %s\n", found[i], i2c_name(found[i]));
+    }
+    snprintf(buf + len, sizeof buf - len, "\nHeap %u KB, PSRAM %u KB free\nReset: %d",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (int)esp_reset_reason());
+    lv_label_set_text(s_info, buf);
+}
+
+static void info_rescan_cb(lv_event_t *e)
+{
+    (void)e;
+    info_refresh();
+}
+
+static void build_info(lv_obj_t *p)
+{
+    column(p);
+    label(p, &lv_font_montserrat_24, "Kitchen puck bring-up");
+    s_info = label(p, &lv_font_montserrat_20, "");
+    button(p, "Rescan I2C", info_rescan_cb, LV_EVENT_CLICKED, NULL);
+    info_refresh();
+}
+
+// ---- LCD ----------------------------------------------------------------------------
+
+static void brightness_cb(lv_event_t *e)
+{
+    board_display_brightness((int)lv_slider_get_value(lv_event_get_target(e)));
+}
+
+static void lcd_wake_cb(lv_timer_t *t)
+{
+    board_display_sleep(false);
+    log_event("display woke");
+    lv_timer_delete(t);
+}
+
+static void lcd_sleep_cb(lv_event_t *e)
+{
+    (void)e;
+    log_event("display sleep 3 s");
+    board_display_sleep(true);
+    lv_timer_create(lcd_wake_cb, 3000, NULL);
+}
+
+static void build_lcd(lv_obj_t *p)
+{
+    lv_obj_set_style_pad_all(p, 0, 0);
+    lv_obj_set_scrollable(p, false);
+
+    // Colour bars: any wrong order means a colour-swap or byte-order problem.
+    static const uint32_t bars[] = {0xff0000, 0x00ff00, 0x0000ff, 0xffffff, 0x000000};
+    static const char *names[] = {"R", "G", "B", "W", "K"};
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *b = lv_obj_create(p);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(bars[i]), 0);
+        lv_obj_set_size(b, lv_pct(20), 140);
+        lv_obj_set_pos(b, lv_pct(i * 20), 8);
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text(l, names[i]);
+        lv_obj_set_style_text_color(l, lv_color_hex(i == 3 ? 0x000000 : 0xffffff), 0);
+        lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -4);
+    }
+
+    lv_obj_t *l = label(p, &lv_font_montserrat_20, "Brightness");
+    lv_obj_set_pos(l, 12, 160);
+    lv_obj_t *s = lv_slider_create(p);
+    lv_obj_set_size(s, lv_pct(85), 36);
+    lv_obj_set_pos(s, lv_pct(7), 200);
+    lv_slider_set_range(s, 0, 100);
+    lv_slider_set_value(s, 100, LV_ANIM_OFF);
+    lv_obj_add_event_cb(s, brightness_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *b = button(p, "Sleep panel 3 s", lcd_sleep_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_size(b, lv_pct(85), 64);
+    lv_obj_set_pos(b, lv_pct(7), 260);
+}
+
+// 1 px white frame around the whole screen, on the top layer: all four edges must be
+// visible. A missing column on one side means the x-gap is wrong.
+static void build_frame(void)
+{
+    lv_obj_t *f = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(f);
+    lv_obj_set_size(f, BSP_LCD_H_RES, BSP_LCD_V_RES);
+    lv_obj_set_style_border_width(f, 1, 0);
+    lv_obj_set_style_border_color(f, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(f, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(f, false);
+}
+
+// ---- Touch --------------------------------------------------------------------------
+
+#define MAX_DOTS 120
+static lv_obj_t *s_dots[MAX_DOTS];
+static int s_dot_next;
+static lv_obj_t *s_touch_label;
+static lv_coord_t s_min_x = 9999, s_min_y = 9999, s_max_x = -1, s_max_y = -1;
+
+static void touch_cb(lv_event_t *e)
+{
+    lv_obj_t *page = lv_event_get_current_target(e);
+    lv_point_t pt;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    if (pt.x < s_min_x) s_min_x = pt.x;
+    if (pt.y < s_min_y) s_min_y = pt.y;
+    if (pt.x > s_max_x) s_max_x = pt.x;
+    if (pt.y > s_max_y) s_max_y = pt.y;
+
+    lv_area_t a;
+    lv_obj_get_coords(page, &a);
+    lv_obj_t *d = s_dots[s_dot_next];
+    if (!d) {
+        d = lv_obj_create(page);
+        lv_obj_remove_style_all(d);
+        lv_obj_set_size(d, 10, 10);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(d, lv_color_hex(0xffb300), 0);
+        lv_obj_set_clickable(d, false);
+        s_dots[s_dot_next] = d;
+    }
+    lv_obj_set_pos(d, pt.x - a.x1 - 5, pt.y - a.y1 - 5);
+    s_dot_next = (s_dot_next + 1) % MAX_DOTS;
+
+    lv_label_set_text_fmt(s_touch_label, "x %d  y %d\nseen x %d..%d  y %d..%d\n(screen %dx%d)", (int)pt.x,
+                          (int)pt.y, (int)s_min_x, (int)s_max_x, (int)s_min_y, (int)s_max_y,
+                          BSP_LCD_H_RES, BSP_LCD_V_RES);
+}
+
+static void build_touch(lv_obj_t *p)
+{
+    lv_obj_set_scrollable(p, false);
+    s_touch_label = label(p, &lv_font_montserrat_20, "Draw with a finger.\nTry all four edges and corners.");
+    lv_obj_align(s_touch_label, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_add_event_cb(p, touch_cb, LV_EVENT_PRESSING, NULL);
+}
+
+// ---- Keys ---------------------------------------------------------------------------
+
+static lv_obj_t *s_keys_state;
+static int s_counts[BOARD_EV_PMIC_PKEY_LONG + 1];
+
+static void keys_refresh(void)
+{
+    board_input_raw_t raw;
+    board_input_raw(&raw);
+    lv_label_set_text_fmt(s_keys_state,
+                          "PWR  %s   BOOT  %s\n"
+                          "PWR short %d  long %d\n"
+                          "BOOT short %d  long %d\n"
+                          "PMIC key short %d  long %d\n"
+                          "EXIO 0x%02X  polls %" PRIu32 "  i2c err %" PRIu32,
+                          raw.pwr ? "DOWN" : "up", raw.boot ? "DOWN" : "up", s_counts[BOARD_EV_PWR_SHORT],
+                          s_counts[BOARD_EV_PWR_LONG], s_counts[BOARD_EV_BOOT_SHORT],
+                          s_counts[BOARD_EV_BOOT_LONG], s_counts[BOARD_EV_PMIC_PKEY_SHORT],
+                          s_counts[BOARD_EV_PMIC_PKEY_LONG], raw.exio, raw.polls, raw.i2c_errors);
+}
+
+static void build_keys(lv_obj_t *p)
+{
+    column(p);
+    s_keys_state = label(p, &lv_font_montserrat_20, "");
+    label(p, &lv_font_montserrat_14, "BOOT long = next page. Hold PWR 12 s: should power off at ~10 s.");
+    s_keys_log = label(p, &lv_font_montserrat_14, "");
+}
+
+// ---- Power --------------------------------------------------------------------------
+
+static lv_obj_t *s_power_state;
+
+static const char *chg_state_name(int s)
+{
+    static const char *n[] = {"tri-charge", "pre-charge", "const current", "const voltage", "done", "stopped"};
+    return (s >= 0 && s < 6) ? n[s] : "?";
+}
+
+static void power_refresh(void)
+{
+    board_pmic_status_t st;
+    board_pmic_status(&st);
+    if (!st.ok) {
+        lv_label_set_text(s_power_state, "PMIC not available");
+        return;
+    }
+    lv_label_set_text_fmt(s_power_state,
+                          "Battery %s  %d %%  %d mV\n"
+                          "VBUS %s  %d mV\n"
+                          "System %d mV\n"
+                          "Charger: %s (%s)\n"
+                          "Set: %d mA, %d mV",
+                          st.battery ? "yes" : "NO", st.battery_pct, st.battery_mv, st.vbus ? "IN" : "out",
+                          st.vbus_mv, st.sys_mv, st.charging ? "charging" : "not charging",
+                          chg_state_name(st.charger_state), st.charge_ma_set, st.charge_mv_set);
+    // The charge current must read back as 100 mA. Anything else is a safety stop.
+    lv_obj_set_style_text_color(s_power_state, st.charge_ma_set == 100 ? lv_color_white() : C_BAD, 0);
+}
+
+static void power_off_cb(lv_event_t *e)
+{
+    (void)e;
+    log_event("power off requested");
+    board_pmic_power_off();
+}
+
+static void build_power(lv_obj_t *p)
+{
+    column(p);
+    s_power_state = label(p, &lv_font_montserrat_20, "");
+    button(p, "Hold to power off", power_off_cb, LV_EVENT_LONG_PRESSED, NULL);
+    s_power_log = label(p, &lv_font_montserrat_14, "");
+}
+
+// ---- Sound --------------------------------------------------------------------------
+
+static void beep_cb(lv_event_t *e)
+{
+    const int vol = (int)(intptr_t)lv_event_get_user_data(e);
+    const board_note_t n[] = {{880, 400}};
+    board_audio_play(n, 1, vol);
+}
+
+static void chime_cb(lv_event_t *e)
+{
+    (void)e;
+    // E6 C6 G6: a placeholder three-note chime.
+    const board_note_t n[] = {{1319, 260}, {0, 60}, {1047, 260}, {0, 60}, {1568, 700}};
+    board_audio_play(n, sizeof n / sizeof n[0], 70);
+}
+
+static void stop_cb(lv_event_t *e)
+{
+    (void)e;
+    board_audio_stop();
+}
+
+static void build_sound(lv_obj_t *p)
+{
+    column(p);
+    button(p, "Beep 30 %", beep_cb, LV_EVENT_CLICKED, (void *)30);
+    button(p, "Beep 60 %", beep_cb, LV_EVENT_CLICKED, (void *)60);
+    button(p, "Beep 100 %", beep_cb, LV_EVENT_CLICKED, (void *)100);
+    button(p, "Chime", chime_cb, LV_EVENT_CLICKED, NULL);
+    button(p, "Stop", stop_cb, LV_EVENT_CLICKED, NULL);
+}
+
+// ---- IMU ----------------------------------------------------------------------------
+
+static lv_obj_t *s_imu_label, *s_imu_motion;
+static float s_gx, s_gy, s_gz;  // low-pass gravity estimate
+static int64_t s_motion_until;
+
+static const char *orientation(float ax, float ay, float az)
+{
+    if (az > 0.8f) return "face UP";
+    if (az < -0.8f) return "face DOWN";
+    if (ay < -0.6f) return "upright";
+    if (ay > 0.6f) return "upside down";
+    if (ax > 0.6f || ax < -0.6f) return "on its side";
+    return "tilted";
+}
+
+static void imu_refresh(void)
+{
+    float ax, ay, az;
+    if (!board_imu_read(&ax, &ay, &az)) {
+        lv_label_set_text(s_imu_label, "IMU read failed");
+        return;
+    }
+    const float k = 0.1f;
+    s_gx += k * (ax - s_gx);
+    s_gy += k * (ay - s_gy);
+    s_gz += k * (az - s_gz);
+    const float dx = ax - s_gx, dy = ay - s_gy, dz = az - s_gz;
+    const float jolt = sqrtf(dx * dx + dy * dy + dz * dz);
+    const int64_t now = esp_timer_get_time() / 1000;
+    if (jolt > 0.12f) s_motion_until = now + 700;
+
+    lv_label_set_text_fmt(s_imu_label, "x %+.2f g\ny %+.2f g\nz %+.2f g\n|a| %.2f g\n\n%s", ax, ay, az,
+                          sqrtf(ax * ax + ay * ay + az * az), orientation(ax, ay, az));
+    lv_label_set_text(s_imu_motion, now < s_motion_until ? "MOTION" : "still");
+    lv_obj_set_style_text_color(s_imu_motion, now < s_motion_until ? C_OK : C_DIM, 0);
+}
+
+static void build_imu(lv_obj_t *p)
+{
+    column(p);
+    s_imu_label = label(p, &lv_font_montserrat_32, "");
+    s_imu_motion = label(p, &lv_font_montserrat_48, "");
+}
+
+// ---- RTC ----------------------------------------------------------------------------
+
+static lv_obj_t *s_rtc_label;
+static int64_t s_rtc_ref_s = -1, s_rtc_ref_us;
+
+static void rtc_refresh(void)
+{
+    int64_t t;
+    const bool valid = board_rtc_get(&t);
+    if (s_rtc_ref_s < 0 && valid) {
+        s_rtc_ref_s = t;
+        s_rtc_ref_us = esp_timer_get_time();
+    }
+    const long drift = s_rtc_ref_s < 0 ? 0
+                                       : (long)((t - s_rtc_ref_s) - (esp_timer_get_time() - s_rtc_ref_us) / 1000000);
+    const int sod = (int)(((t % 86400) + 86400) % 86400);
+    lv_label_set_text_fmt(s_rtc_label, "UTC %02d:%02d:%02d\nepoch %lld\n%s\nRTC vs CPU: %+ld s", sod / 3600,
+                          (sod / 60) % 60, sod % 60, (long long)t, valid ? "time VALID" : "time LOST / never set",
+                          drift);
+    lv_obj_set_style_text_color(s_rtc_label, valid ? lv_color_white() : C_BAD, 0);
+}
+
+static void rtc_set_cb(lv_event_t *e)
+{
+    (void)e;
+    // 2026-12-24 18:00:00 UTC. Real time comes from SNTP in the app.
+    board_rtc_set(1798135200LL);
+    s_rtc_ref_s = -1;
+    log_event("RTC set to 2026-12-24 18:00 UTC");
+}
+
+static void build_rtc(lv_obj_t *p)
+{
+    column(p);
+    s_rtc_label = label(p, &lv_font_montserrat_24, "");
+    button(p, "Set 2026-12-24 18:00", rtc_set_cb, LV_EVENT_CLICKED, NULL);
+    label(p, &lv_font_montserrat_14,
+          "Set it, unplug USB and battery for a minute, reconnect: must say LOST. "
+          "Set it, power off from the Pwr page, power on: must still be VALID and ticking.");
+}
+
+// ---- timers -------------------------------------------------------------------------
+
+static void next_page(void)
+{
+    const uint32_t cur = lv_tabview_get_tab_active(s_tv);
+    lv_tabview_set_active(s_tv, (cur + 1) % PG_COUNT, LV_ANIM_OFF);
+}
+
+static void events_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    board_event_t ev;
+    while (board_input_get(&ev, 0)) {
+        if (ev.type <= BOARD_EV_PMIC_PKEY_LONG) s_counts[ev.type]++;
+        log_event(board_event_name(ev.type));
+        if (ev.type == BOARD_EV_BOOT_LONG) next_page();
+        if (ev.type == BOARD_EV_PWR_SHORT) {
+            const board_note_t n[] = {{1760, 60}};
+            board_audio_play(n, 1, 40);  // audible click confirms the press
+        }
+    }
+    const uint32_t page = lv_tabview_get_tab_active(s_tv);
+    if (page == PG_KEYS) keys_refresh();
+    if (page == PG_IMU) imu_refresh();
+}
+
+static void slow_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    const uint32_t page = lv_tabview_get_tab_active(s_tv);
+    if (page == PG_POWER) power_refresh();
+    if (page == PG_RTC) rtc_refresh();
+}
+
+void app_main(void)
+{
+    ESP_LOGI(TAG, "kitchen puck bring-up");
+    board_init();
+
+    lv_display_t *disp = board_display_start();
+    if (!disp) {
+        ESP_LOGE(TAG, "display start failed");
+        return;
+    }
+    board_input_start(50);
+
+    bsp_display_lock(0);
+    lv_theme_default_init(disp, lv_color_hex(0x2196f3), lv_color_hex(0xffb300), true, &lv_font_montserrat_20);
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_black(), 0);
+
+    s_tv = lv_tabview_create(lv_screen_active());
+    lv_tabview_set_tab_bar_size(s_tv, 44);
+    // No swipe between tabs: it would fight with drawing on the Touch page.
+    lv_obj_set_scrollable(lv_tabview_get_content(s_tv), false);
+    lv_obj_set_style_text_font(lv_tabview_get_tab_bar(s_tv), &lv_font_montserrat_14, 0);
+    for (int i = 0; i < PG_COUNT; i++) s_page[i] = lv_tabview_add_tab(s_tv, k_tab_names[i]);
+
+    build_info(s_page[PG_INFO]);
+    build_lcd(s_page[PG_LCD]);
+    build_touch(s_page[PG_TOUCH]);
+    build_keys(s_page[PG_KEYS]);
+    build_power(s_page[PG_POWER]);
+    build_sound(s_page[PG_SOUND]);
+    build_imu(s_page[PG_IMU]);
+    build_rtc(s_page[PG_RTC]);
+    build_frame();
+
+    lv_timer_create(events_timer_cb, 50, NULL);
+    lv_timer_create(slow_timer_cb, 1000, NULL);
+    bsp_display_unlock();
+}

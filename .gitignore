@@ -1,0 +1,20 @@
+# Host builds (tests, simulator)
+/build/
+
+# ESP-IDF project outputs (dependencies.lock is committed on purpose)
+firmware/*/build/
+firmware/*/managed_components/
+firmware/*/sdkconfig
+firmware/*/sdkconfig.old
+
+# Per-puck provisioning secrets (Wi-Fi passwords)
+tools/pucks.csv
+tools/*.secret.*
+*.env
+
+.DS_Store
+.vscode/
+.cache/
+
+# Simulator persisted state
+sim_state/

@@ -1,0 +1,379 @@
+// Fake HAL for the desktop simulator.
+
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include <SDL2/SDL.h>
+
+#include "app.h"
+#include "hal.h"
+#include "sim.h"
+
+// ---- state ------------------------------------------------------------------------
+
+static sim_options_t s_opt;
+static lv_display_t *s_disp;
+static hal_puck_config_t s_cfg;
+
+static int64_t s_epoch_ms;     // wall clock at virtual time 0
+static int64_t s_virtual_ms;   // advances with real time x speed (or explicitly)
+static int64_t s_lv_ms;        // LVGL tick (headless: virtual, unscaled)
+static uint64_t s_last_real_ms;
+static int s_speed = 1;
+
+static bool s_docked;
+static bool s_face_down;
+static bool s_rot180;
+static double s_battery = 82.0;  // percent
+
+static int s_brightness = 100;
+static bool s_display_on = true;
+static lv_obj_t *s_overlay;
+static hal_activity_t s_activity = HAL_ACT_ACTIVE;
+
+static SDL_AudioDeviceID s_audio;
+
+#define QLEN 32
+static hal_input_t s_queue[QLEN];
+static int s_qhead, s_qtail;
+
+static void push(hal_input_type_t type, int32_t arg)
+{
+    const int next = (s_qtail + 1) % QLEN;
+    if (next == s_qhead) return;  // full: drop, like the board would
+    s_queue[s_qtail] = (hal_input_t){type, arg};
+    s_qtail = next;
+}
+
+static uint64_t real_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+static void battery_step(int64_t dt_ms)
+{
+    // Rough model: ~4 h on battery, ~2 h to charge at 100 mA.
+    const double per_ms = s_docked ? 100.0 / (2 * 3600e3) : -100.0 / (4 * 3600e3);
+    const double before = s_battery;
+    s_battery += per_ms * (double)dt_ms;
+    if (s_battery > 100) s_battery = 100;
+    if (s_battery < 0) s_battery = 0;
+    if ((int)before != (int)s_battery) push(HAL_IN_BATTERY, 0);
+}
+
+// ---- sim control ------------------------------------------------------------------
+
+static const uint32_t k_accents[4] = {0xFF9F1C, 0x2EC4B6, 0xE71D73, 0x7B61FF};
+
+void sim_init(const sim_options_t *opt, lv_display_t *disp)
+{
+    s_opt = *opt;
+    s_disp = disp;
+    if (s_opt.puck_id < 1 || s_opt.puck_id > 4) s_opt.puck_id = 1;
+    s_cfg = (hal_puck_config_t){
+        .id = (uint8_t)s_opt.puck_id,
+        .accent_rgb = k_accents[s_opt.puck_id - 1],
+        .chime = (uint8_t)(s_opt.puck_id - 1),
+        .clock_24h = false,
+        .flip_gesture = false,
+    };
+
+    mkdir(s_opt.state_dir, 0755);
+    if (s_opt.fresh) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/timer.bin", s_opt.state_dir);
+        remove(path);
+    }
+
+    if (s_opt.headless) {
+        // Deterministic: 2026-12-24 17:30:00 UTC, shown in UTC.
+        setenv("TZ", "UTC0", 1);
+        tzset();
+        s_epoch_ms = 1798133400000LL;
+    } else {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        s_epoch_ms = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        SDL_AudioSpec want = {.freq = 16000, .format = AUDIO_S16SYS, .channels = 1, .samples = 512};
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) s_audio = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
+        if (s_audio) SDL_PauseAudioDevice(s_audio, 0);
+    }
+    s_last_real_ms = real_ms();
+}
+
+void sim_update_realtime(void)
+{
+    const uint64_t now = real_ms();
+    const int64_t dt = (int64_t)(now - s_last_real_ms);
+    s_last_real_ms = now;
+    s_lv_ms += dt;
+    s_virtual_ms += dt * s_speed;
+    battery_step(dt * s_speed);
+}
+
+void sim_advance_ms(int64_t ms)
+{
+    s_lv_ms += ms;
+    s_virtual_ms += ms;
+    battery_step(ms);
+}
+
+uint32_t sim_lv_tick(void)
+{
+    return (uint32_t)s_lv_ms;
+}
+
+int sim_speed(void)
+{
+    return s_speed;
+}
+
+static void overlay_apply(void);
+
+static void set_docked(bool docked)
+{
+    if (docked == s_docked) return;
+    s_docked = docked;
+    push(docked ? HAL_IN_DOCKED : HAL_IN_UNDOCKED, 0);
+    push(HAL_IN_BATTERY, 0);
+}
+
+bool sim_control(const char *n)
+{
+    if (!strcmp(n, "pwr")) push(HAL_IN_PWR_SHORT, 0);
+    else if (!strcmp(n, "pwr_long")) push(HAL_IN_PWR_LONG, 0);
+    else if (!strcmp(n, "boot")) push(HAL_IN_BOOT_SHORT, 0);
+    else if (!strcmp(n, "boot_long")) push(HAL_IN_BOOT_LONG, 0);
+    else if (!strcmp(n, "dock")) set_docked(true);
+    else if (!strcmp(n, "undock")) set_docked(false);
+    else if (!strcmp(n, "dock_toggle")) set_docked(!s_docked);
+    else if (!strcmp(n, "motion")) push(HAL_IN_MOTION, 0);
+    else if (!strcmp(n, "face_down") || (!strcmp(n, "flip") && !s_face_down)) {
+        s_face_down = true;
+        push(HAL_IN_FACE_DOWN, 0);
+    } else if (!strcmp(n, "face_up") || !strcmp(n, "flip")) {
+        s_face_down = false;
+        push(HAL_IN_FACE_UP, 0);
+    } else if (!strcmp(n, "rotate")) {
+        s_rot180 = !s_rot180;
+        if (s_disp) lv_display_set_rotation(s_disp, s_rot180 ? LV_DISPLAY_ROTATION_180 : LV_DISPLAY_ROTATION_0);
+        push(HAL_IN_ROTATION, s_rot180 ? HAL_ROT_180 : HAL_ROT_0);
+    } else if (!strcmp(n, "jump")) {
+        // SNTP-style correction: clock was 60 s slow.
+        s_epoch_ms += 60000;
+        push(HAL_IN_TIME_JUMP, 60);
+    } else if (!strcmp(n, "reset")) {
+        // Brownout / watchdog reset: drop RAM state, keep "flash" and the RTC.
+        printf("[sim] reset\n");
+        s_qhead = s_qtail = 0;
+        app_deinit();
+        s_display_on = true;
+        s_brightness = 100;
+        if (s_overlay) overlay_apply();
+        app_init();
+    } else if (!strcmp(n, "faster")) {
+        if (s_speed < 256) s_speed *= 4;
+    } else if (!strcmp(n, "slower")) {
+        if (s_speed > 1) s_speed /= 4;
+    } else if (!strcmp(n, "realtime")) {
+        s_speed = 1;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void sim_status(char *buf, size_t n)
+{
+    const kt_timer_t *t = app_timer();
+    snprintf(buf, n, "Puck %d | %s | %dx | %s | batt %d%% | screen %s %d%% | act %d", s_cfg.id,
+             kt_state_name(t->state), s_speed, s_docked ? "DOCKED" : "off dock", (int)s_battery,
+             s_display_on ? "on" : "OFF", s_brightness, (int)s_activity);
+}
+
+void sim_print_help(void)
+{
+    printf("\nPuck simulator keys:\n"
+           "  space  PWR short        L  PWR long (1.5 s)\n"
+           "  B      BOOT short       N  BOOT long\n"
+           "  D      dock / undock    M  motion (pickup)\n"
+           "  F      flip face down/up R  rotate 180\n"
+           "  J      clock jump +60 s (SNTP correction)\n"
+           "  X      reset (brownout): restores from saved state\n"
+           "  ] [ 0  time faster x4 / slower / real time\n"
+           "  H      this help\n"
+           "Mouse = finger.\n\n");
+}
+
+// ---- HAL: time --------------------------------------------------------------------
+
+int64_t hal_now_ms(void)
+{
+    return s_epoch_ms + s_virtual_ms;
+}
+
+bool hal_time_valid(void)
+{
+    return true;
+}
+
+void hal_local_hm(int64_t utc_ms, int *hour, int *minute)
+{
+    const time_t t = (time_t)(utc_ms / 1000);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    *hour = tm.tm_hour;
+    *minute = tm.tm_min;
+}
+
+// ---- HAL: input -------------------------------------------------------------------
+
+bool hal_input_poll(hal_input_t *out)
+{
+    if (s_qhead == s_qtail) return false;
+    *out = s_queue[s_qhead];
+    s_qhead = (s_qhead + 1) % QLEN;
+    return true;
+}
+
+// ---- HAL: power -------------------------------------------------------------------
+
+void hal_power_get(hal_power_t *out)
+{
+    *out = (hal_power_t){
+        .vbus = s_docked,
+        .charging = s_docked && s_battery < 100,
+        .charge_done = s_docked && s_battery >= 100,
+        .battery_present = true,
+        .battery_pct = (int)s_battery,
+        .battery_mv = 3300 + (int)(s_battery * 9),
+    };
+}
+
+void hal_set_activity(hal_activity_t a)
+{
+    s_activity = a;
+}
+
+void hal_power_off(void)
+{
+    printf("[sim] power off requested\n");
+}
+
+// ---- HAL: display -----------------------------------------------------------------
+
+static void overlay_apply(void)
+{
+    if (!s_overlay) {
+        s_overlay = lv_obj_create(lv_layer_sys());
+        lv_obj_remove_style_all(s_overlay);
+        lv_obj_set_size(s_overlay, lv_pct(100), lv_pct(100));
+        lv_obj_set_style_bg_color(s_overlay, lv_color_black(), 0);
+        lv_obj_set_clickable(s_overlay, false);
+    }
+    // AMOLED brightness: emulate by darkening everything.
+    const int opa = s_display_on ? (100 - s_brightness) * 255 / 100 : 255;
+    lv_obj_set_style_bg_opa(s_overlay, (lv_opa_t)opa, 0);
+}
+
+void hal_display_set_brightness(int pct)
+{
+    s_brightness = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    overlay_apply();
+}
+
+void hal_display_set_on(bool on)
+{
+    s_display_on = on;
+    overlay_apply();
+}
+
+// ---- HAL: audio -------------------------------------------------------------------
+
+#define SR 16000
+
+void hal_audio_play(const hal_note_t *notes, size_t count, int volume)
+{
+    printf("[sim] chime: %zu notes, volume %d\n", count, volume);
+    if (!s_audio) return;
+
+    size_t total = 0;
+    for (size_t i = 0; i < count; i++) total += (size_t)notes[i].dur_ms * SR / 1000;
+    int16_t *pcm = calloc(total ? total : 1, sizeof(int16_t));
+    if (!pcm) return;
+
+    // Same synthesis as firmware/components/board/board_audio.c.
+    size_t pos = 0;
+    const float gain = (float)volume / 100.0f;
+    for (size_t i = 0; i < count; i++) {
+        const int n = (int)((uint32_t)notes[i].dur_ms * SR / 1000);
+        const float tau = (float)n / 3.0f, w = 2.0f * (float)M_PI * notes[i].freq_hz / SR;
+        for (int k = 0; k < n; k++, pos++) {
+            if (!notes[i].freq_hz) continue;
+            float a = expf(-(float)k / tau);
+            if (k < SR / 200) a *= (float)k / (SR / 200);
+            if (n - k < SR / 100) a *= (float)(n - k) / (SR / 100);
+            a *= 0.8f * sinf(w * k) + 0.2f * sinf(2 * w * k);
+            pcm[pos] = (int16_t)(a * gain * 24000.0f);
+        }
+    }
+    SDL_ClearQueuedAudio(s_audio);
+    SDL_QueueAudio(s_audio, pcm, (Uint32)(total * sizeof(int16_t)));
+    free(pcm);
+}
+
+void hal_audio_stop(void)
+{
+    if (s_audio) SDL_ClearQueuedAudio(s_audio);
+}
+
+bool hal_audio_busy(void)
+{
+    return s_audio && SDL_GetQueuedAudioSize(s_audio) > 0;
+}
+
+// ---- HAL: persistence -------------------------------------------------------------
+
+static void key_path(const char *key, char *buf, size_t n)
+{
+    snprintf(buf, n, "%s/%s.bin", s_opt.state_dir, key);
+}
+
+bool hal_persist_load(const char *key, void *buf, size_t len)
+{
+    char path[512];
+    key_path(key, path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    const bool ok = fread(buf, 1, len, f) == len;
+    fclose(f);
+    return ok;
+}
+
+bool hal_persist_save(const char *key, const void *buf, size_t len)
+{
+    char path[512];
+    key_path(key, path, sizeof path);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "[sim] save %s: %s\n", path, strerror(errno));
+        return false;
+    }
+    const bool ok = fwrite(buf, 1, len, f) == len;
+    fclose(f);
+    return ok;
+}
+
+// ---- HAL: identity ----------------------------------------------------------------
+
+const hal_puck_config_t *hal_puck_config(void)
+{
+    return &s_cfg;
+}

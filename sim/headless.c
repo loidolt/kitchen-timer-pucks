@@ -1,0 +1,168 @@
+// Headless mode: no window. Virtual time, scripted input, screenshots to BMP.
+//
+// Script: commands separated by ';' or newlines, '#' starts a comment.
+//   wait MS                 advance virtual time (LVGL and the app run in 5 ms steps)
+//   tap X Y                 finger down 80 ms, up
+//   hold X Y MS             finger down for MS
+//   drag X1 Y1 X2 Y2 MS     finger moves in a straight line
+//   key NAME                any sim control: pwr, pwr_long, boot, dock, reset, ...
+//   shot FILE.bmp           save the screen
+//   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
+//   echo TEXT
+
+#include "headless.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "app.h"
+#include "lvgl.h"
+#include "sim.h"
+
+#define W 368
+#define H 448
+
+static uint16_t s_fb[W * H];
+static bool s_pressed;
+static int32_t s_tx, s_ty;
+static int s_failures;
+
+static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    (void)a;
+    (void)px;  // direct mode: LVGL draws straight into s_fb
+    lv_display_flush_ready(d);
+}
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point.x = s_tx;
+    data->point.y = s_ty;
+    data->state = s_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+lv_display_t *headless_display_create(void)
+{
+    lv_display_t *d = lv_display_create(W, H);
+    lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(d, s_fb, NULL, sizeof s_fb, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(d, flush_cb);
+    lv_indev_t *t = lv_indev_create();
+    lv_indev_set_type(t, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(t, touch_read);
+    return d;
+}
+
+static void run_ms(int64_t ms)
+{
+    for (int64_t t = 0; t < ms; t += 5) {
+        sim_advance_ms(5);
+        lv_timer_handler();
+    }
+}
+
+static bool write_bmp(const char *path)
+{
+    lv_refr_now(NULL);
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    const uint32_t row = W * 3, size = 54 + row * H;
+    uint8_t hdr[54] = {'B', 'M'};
+    hdr[2] = (uint8_t)size, hdr[3] = (uint8_t)(size >> 8), hdr[4] = (uint8_t)(size >> 16);
+    hdr[10] = 54, hdr[14] = 40;
+    hdr[18] = (uint8_t)W, hdr[19] = (uint8_t)(W >> 8);
+    const int32_t neg_h = -H;  // top-down rows
+    memcpy(&hdr[22], &neg_h, 4);
+    hdr[26] = 1, hdr[28] = 24;
+    fwrite(hdr, 1, sizeof hdr, f);
+    uint8_t line[W * 3];
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            const uint16_t p = s_fb[y * W + x];
+            const uint8_t r = (uint8_t)((p >> 11) << 3), g = (uint8_t)(((p >> 5) & 0x3F) << 2), b = (uint8_t)((p & 0x1F) << 3);
+            line[x * 3] = b, line[x * 3 + 1] = g, line[x * 3 + 2] = r;
+        }
+        fwrite(line, 1, sizeof line, f);
+    }
+    fclose(f);
+    return true;
+}
+
+static void exec(char *cmd)
+{
+    char *hash = strchr(cmd, '#');
+    if (hash) *hash = 0;
+    char op[32] = "";
+    if (sscanf(cmd, "%31s", op) != 1) return;
+    const char *rest = cmd + strspn(cmd, " \t");
+    rest += strlen(op);
+    rest += strspn(rest, " \t");
+
+    int a, b, c, d, e;
+    char s[256];
+    if (!strcmp(op, "wait") && sscanf(rest, "%d", &a) == 1) {
+        run_ms(a);
+    } else if (!strcmp(op, "tap") && sscanf(rest, "%d %d", &a, &b) == 2) {
+        s_tx = a, s_ty = b, s_pressed = true;
+        run_ms(80);
+        s_pressed = false;
+        run_ms(80);
+    } else if (!strcmp(op, "hold") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) {
+        s_tx = a, s_ty = b, s_pressed = true;
+        run_ms(c);
+        s_pressed = false;
+        run_ms(80);
+    } else if (!strcmp(op, "drag") && sscanf(rest, "%d %d %d %d %d", &a, &b, &c, &d, &e) == 5) {
+        s_pressed = true;
+        const int steps = e / 10 > 0 ? e / 10 : 1;
+        for (int i = 0; i <= steps; i++) {
+            s_tx = a + (c - a) * i / steps;
+            s_ty = b + (d - b) * i / steps;
+            run_ms(10);
+        }
+        s_pressed = false;
+        run_ms(80);
+    } else if (!strcmp(op, "key") && sscanf(rest, "%255s", s) == 1) {
+        if (!sim_control(s)) {
+            printf("unknown key '%s'\n", s);
+            s_failures++;
+        }
+        run_ms(60);
+    } else if (!strcmp(op, "shot") && sscanf(rest, "%255s", s) == 1) {
+        if (write_bmp(s)) printf("shot %s\n", s);
+        else {
+            printf("cannot write %s\n", s);
+            s_failures++;
+        }
+    } else if (!strcmp(op, "expect") && sscanf(rest, "%255s", s) == 1) {
+        const char *now = kt_state_name(app_timer()->state);
+        if (strcmp(now, s) != 0) {
+            printf("FAIL expect %s, got %s\n", s, now);
+            s_failures++;
+        } else {
+            printf("ok   %s\n", s);
+        }
+    } else if (!strcmp(op, "echo")) {
+        printf("%s\n", rest);
+    } else {
+        printf("bad command: %s\n", cmd);
+        s_failures++;
+    }
+}
+
+int headless_run(const char *script)
+{
+    char *copy = strdup(script);
+    for (char *save = NULL, *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *hash = strchr(line, '#');  // comments may contain ';'
+        if (hash) *hash = 0;
+        for (char *s2 = NULL, *cmd = strtok_r(line, ";", &s2); cmd; cmd = strtok_r(NULL, ";", &s2)) exec(cmd);
+    }
+    free(copy);
+    char status[160];
+    sim_status(status, sizeof status);
+    printf("%s\n%s\n", status, s_failures ? "SCRIPT FAILED" : "script ok");
+    return s_failures ? 1 : 0;
+}

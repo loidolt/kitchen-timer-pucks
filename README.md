@@ -1,0 +1,247 @@
+# Kitchen timer pucks
+
+Four identical timers, one per puck: pick it up, set a time, start it. Hardware is the
+Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) on a magnetic charging dock.
+
+- [docs/plan.md](docs/plan.md): decisions, power model, phases and dates
+- [docs/hardware.md](docs/hardware.md): pin map, with a source for every pin
+- [docs/ui.md](docs/ui.md): the chosen UI ("Big Type"), screens, screen policy
+
+## Status
+
+| Phase | State |
+|-------|-------|
+| 0 Bring-up | Firmware builds. **Waiting for hardware test** (checklist below) |
+| 1 Timer core | Done: state machine, time math, persistence, button gestures. 27 host tests pass |
+| 2 UI | Direction B "Big Type" built and passing the simulator smoke test. Ported: `firmware/app` builds. **Waiting for hardware test** |
+| 3 Power | Not started |
+| 4 Polish | Not started |
+
+## Layout
+
+```
+core/       timer state machine + time math (pure C, no ESP-IDF)   -> host tests
+hal/        hal.h: what the UI needs from a device (firmware and simulator implement it)
+ui/         app controller (inputs -> timer core -> sound/persist/screen policy) + Big Type screen. Shared
+  fonts/    generated LVGL fonts (tools/gen_fonts.sh, from assets/fonts)
+sim/        SDL desktop simulator, fake HAL, headless script runner
+firmware/
+  app/      the timer firmware (hal_esp32.c implements hal.h)
+  bringup/  Phase 0 test app: one page per peripheral
+  components/
+    board/  IO expander, PMIC, IMU, RTC, audio, button polling
+    esp32_s3_touch_amoled_1_8/   Waveshare BSP v2.0.3, vendored + small patch
+    XPowersLib/                  AXP2101 driver, vendored (see VENDORED.md)
+  partitions.csv, sdkconfig.common
+tests/      host unit tests
+tools/      gen_fonts.sh
+assets/     source fonts (Barlow Condensed, OFL)
+docs/
+```
+
+## Setup (macOS)
+
+ESP-IDF **v5.5.6** (installed at `~/esp/esp-idf`):
+
+```bash
+mkdir -p ~/esp && cd ~/esp && git clone -b v5.5.6 --depth 1 --recursive --shallow-submodules https://github.com/espressif/esp-idf.git
+```
+
+```bash
+~/esp/esp-idf/install.sh esp32s3
+```
+
+Host tools for the tests and the simulator:
+
+```bash
+brew install cmake ninja sdl2
+```
+
+Every new terminal that builds firmware needs:
+
+```bash
+. ~/esp/esp-idf/export.sh
+```
+
+## Host tests
+
+```bash
+cmake -S tests -B build/tests -G Ninja && cmake --build build/tests && ./build/tests/test_core
+```
+
+Runs with AddressSanitizer and UBSan. Expected last line: `350 checks, 0 failures`.
+
+## Simulator (no board needed)
+
+Runs the real timer core, app controller and LVGL screen on the Mac. The hardware is
+faked behind `hal.h`: keyboard for buttons, a virtual clock you can speed up, file-based
+"flash", and speaker output through SDL.
+
+```bash
+cmake -S sim -B build/sim -G Ninja && cmake --build build/sim
+```
+
+```bash
+./build/sim/puck_sim --puck 1
+```
+
+| Key | Does |
+|-----|------|
+| Mouse | finger |
+| Space / L | PWR short / long |
+| B / N | BOOT short (+1 min, or repeat last) / long |
+| D | dock / undock |
+| M / F / R | motion / flip face-down / rotate 180° |
+| J | clock correction +60 s (SNTP) |
+| X | reset (brownout): restores from saved state |
+| `]` `[` `0` | time 4x faster / slower / real time |
+
+The window title shows state, speed, dock, battery and screen brightness. `--puck 2..4`
+switches the accent colour and chime. `--fresh` clears saved state.
+
+Headless mode runs scripts and saves screenshots (used for UI checks and mockups):
+
+```bash
+./build/sim/puck_sim --headless --fresh --script sim/scripts/smoke.txt
+```
+
+```bash
+ctest --test-dir build/sim
+```
+
+Fonts: after changing sizes or glyphs in `tools/gen_fonts.sh`, run it (needs Node) and rebuild.
+
+Not simulated: the hardware itself (display driver, PMIC, IO expander, IMU). Phase 0
+bring-up needs the real board.
+
+## Timer firmware: build and flash
+
+```bash
+cd firmware/app && idf.py build
+```
+
+```bash
+idf.py -p /dev/cu.usbmodem1101 flash monitor
+```
+
+Until a puck is provisioned (Phase 3), it runs as puck 1 (amber), time zone UTC.
+
+## Bring-up firmware: build and flash
+
+```bash
+cd firmware/bringup && idf.py build
+```
+
+Connect the puck by USB-C, then find the port:
+
+```bash
+ls /dev/cu.usbmodem*
+```
+
+```bash
+idf.py -p /dev/cu.usbmodem1101 flash monitor
+```
+
+Use your port name. Quit the monitor with `Ctrl+]`.
+
+If flashing can't connect: hold **BOOT**, plug in USB (or tap PWR to power on), release
+BOOT, flash again. After flashing in download mode, tap PWR or replug USB to run.
+
+## Safety notes
+
+- Charge current is **100 mA** (0.5C for the 200 mAh cell). The Power page shows the value
+  read back from the PMIC. It must say `100 mA, 4200 mV` in white. If it is red, unplug and
+  tell me.
+- **Never flash Waveshare's `90_axp2101_pmu` example onto a puck.** It sets 400 mA (2C).
+- Holding PWR for 10 s is a hardware power-off (AXP2101), kept as an emergency off.
+
+## Test on hardware
+
+Tick items as you go. For anything that fails, send the boot log (the first ~40 lines
+from `idf.py monitor`) and a note or photo of what you saw.
+
+### Before flashing (once per puck)
+
+- [ ] Label on the back says **V2** (CO5300 + CST820). If it says V1, tell me before going on.
+- [ ] Capacity printed on the cell is 200 mAh.
+- [ ] Battery connector polarity matches the board marking (red to +) before plugging it in.
+
+### Phase 0: bring-up app (`firmware/bringup`)
+
+Navigation: tap the tab names at the top, or long-press BOOT for the next page.
+
+**Info**
+- [ ] Every init item says `OK`.
+- [ ] I2C list shows exactly: `0x15` CST820, `0x18` ES8311, `0x20` TCA9554, `0x34` AXP2101,
+      `0x51` PCF85063, `0x6B` QMI8658. Note any address that is missing or marked unknown.
+      (This settles the three addresses marked VERIFY in docs/hardware.md.)
+
+**LCD**
+- [ ] Bars read red, green, blue, white, black from left to right.
+- [ ] A thin white frame is visible on **all four** screen edges. A missing edge means the
+      panel offset is wrong.
+- [ ] The brightness slider dims smoothly. At 0 the screen is black.
+- [ ] "Sleep panel 3 s": the screen goes black, then comes back with the same content.
+
+**Touch**
+- [ ] Dots appear right under your finger, including near all four edges and corners.
+- [ ] The "seen" range reaches about x 0..367 and y 0..447. Note if it is offset or mirrored.
+- [ ] Try a wet finger and a floury finger. Note phantom touches or missed touches.
+
+**Keys**
+- [ ] Quick PWR tap: `PWR short` plus a click sound. 10 quick taps give exactly 10.
+- [ ] Hold PWR 2 s: one `PWR long`, and no `PWR short` after it.
+- [ ] `PMIC key short` also counts taps (diagnostic only). Note if it misses any.
+- [ ] BOOT short and long are counted. BOOT long changes page.
+- [ ] Hold PWR about 12 s: the puck powers off at about 10 s. Then tap PWR: does it turn on?
+      Note how long you had to press.
+
+**Pwr**
+- [ ] `Set:` reads `100 mA, 4200 mV` in white.
+- [ ] Off the dock: `VBUS out`, battery between 3500 and 4200 mV, percentage plausible.
+- [ ] On the dock: `VBUS in` appears in the log within about 1 s, charger says charging
+      (const current), VBUS about 5000 mV. Lift it: `VBUS out`.
+- [ ] After 15 min of charging, the cell is not warm to the touch.
+- [ ] Note the time from about 3.7 V to `done`. Expect about 2–2.5 h.
+- [ ] "Hold to power off" (long press): the screen goes dark. Then try **(a)** tapping PWR
+      and **(b)**, after powering off again, placing it on the dock. Note which turns it back
+      on. This decides how the "fully off" state wakes up.
+
+**Snd**
+- [ ] The three beeps are clearly different volumes. Is 100 % loud enough across the kitchen
+      over a range hood? Any rattle or distortion?
+- [ ] "Chime" plays three notes. "Stop" cuts it off.
+
+**IMU**
+- [ ] Flat, screen up: z ≈ +1.00. Screen down: z ≈ −1.00. `|a|` ≈ 1.00 whenever still.
+- [ ] Hold it the way it sits on the dock and note the orientation text and which axis
+      reads about ±1. Do the same upside down. (I need this to map auto-rotation.)
+- [ ] Picking it up or tapping the table shows `MOTION`. Resting shows `still`.
+
+**RTC**
+- [ ] A new board probably says `LOST / never set`. Press Set: it changes to `VALID` and ticks.
+- [ ] Power off from the Pwr page, wait 1 min, power on: still `VALID`, about 1 min later.
+- [ ] After 1 h running, `RTC vs CPU` is within ±1 s.
+
+### Phase 1: timer core
+
+No hardware needed. Covered by the host tests.
+
+### Phase 2: timer app (`firmware/app`), after Phase 0 passes
+
+- [ ] Boots to the ready screen: amber `1`, `5:00`, chips, START. Text crisp, nothing cut off
+      at the edges.
+- [ ] Swipe the digits up: the time grows one step per ~1 cm, with a faint click. Swipe down:
+      it shrinks. Does the direction feel natural?
+- [ ] Chip `10` then START: runs. After 4 s, taps do nothing; swipe up from the bottom edge
+      unlocks (PAUSE, +1 MIN, +5 MIN appear).
+- [ ] PWR: pause / resume / (on ready) start. Hold PWR 1.5 s: cancels.
+- [ ] Unplug USB and battery mid-run, reconnect after 30 s: the timer comes back running
+      with the right time left (needs the RTC set: Phase 0 RTC page).
+- [ ] Let it run out: the screen turns amber and blinks; chimes get louder over 90 s.
+      +5 MIN snoozes, DISMISS or PWR stops it.
+- [ ] Wet fingers on the locked running screen: no changes.
+- [ ] Leave it idle off the dock: dims at 30 s, off at 2 min. The first PWR press only wakes
+      it.
+- [ ] On the dock: dim face with the number and charge after 10 s.
+- [ ] Note any lag in the drum or the countdown.
