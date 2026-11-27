@@ -169,6 +169,8 @@ static void build_view(int64_t now)
     s_view.puck = hal_puck_config();
     s_view.clock_24h = s_view.puck->clock_24h;
     hal_power_get(&s_view.power);
+    s_view.low_battery = !s_view.power.vbus && s_view.power.battery_pct >= 0 &&
+                         s_view.power.battery_pct < APP_LOW_BATTERY_PCT;
 
     const screen_t sc = screen_policy(now, s_view.power.vbus);
     apply_screen(&sc);
@@ -215,7 +217,13 @@ static void handle_input(const hal_input_t *in, int64_t now)
             else if (s_timer.state == KT_STATE_RUNNING) handle(KT_EV_PAUSE, 0, now);
         }
         break;
-    case HAL_IN_TIME_JUMP: kt_timer_time_jump(&s_timer, (int64_t)in->arg * 1000); break;
+    case HAL_IN_TIME_JUMP:
+        // Clock corrected (SNTP): shift stored end times so remaining time stays put.
+        kt_timer_time_jump(&s_timer, (int64_t)in->arg * 1000);
+        s_last_interaction_ms += (int64_t)in->arg * 1000;
+        s_next_chime_ms += (int64_t)in->arg * 1000;
+        save(hal_now_ms());  // the clock has already been stepped
+        break;
     default: break;
     }
     switch (in->type) {
@@ -234,10 +242,11 @@ static void handle_input(const hal_input_t *in, int64_t now)
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
-    const int64_t now = hal_now_ms();
+    int64_t now = hal_now_ms();
 
     hal_input_t in;
     while (hal_input_poll(&in)) handle_input(&in, now);
+    now = hal_now_ms();  // a clock correction may have just been applied
     handle(KT_EV_TICK, 0, now);
 
     if (s_timer.state == KT_STATE_RUNNING && now - s_last_save_ms >= RUNNING_SAVE_EVERY_MS) save(now);
@@ -250,13 +259,18 @@ static void tick_cb(lv_timer_t *t)
 
     build_view(now);
 
-    // Idle off the dock for a long time: switch the whole puck off. A PWR press or the
-    // dock brings it back; the RTC keeps time meanwhile.
-    if (s_timer.state == KT_STATE_IDLE && !s_view.power.vbus && !s_power_off_sent &&
-        now - s_last_interaction_ms >= APP_POWER_OFF_AFTER_MS) {
+    // Idle off the dock for a long time, or the battery is nearly empty and nothing is
+    // running: switch the whole puck off. A PWR press or the dock brings it back; the RTC
+    // keeps time meanwhile. A running timer is never cut off.
+    const bool critical = s_view.power.battery_mv > 0 && s_view.power.battery_mv < APP_CRITICAL_BATTERY_MV;
+    if (is_ready_state(s_timer.state) && !s_view.power.vbus && !s_power_off_sent &&
+        (now - s_last_interaction_ms >= APP_POWER_OFF_AFTER_MS || critical)) {
         s_power_off_sent = true;
         hal_power_off();
     }
+
+    // Nothing to draw while the screen is off: run the controller at 4 Hz.
+    lv_timer_set_period(s_tick, s_view.screen_off ? 250 : TICK_MS);
 
     ui_update(&s_view);
 }

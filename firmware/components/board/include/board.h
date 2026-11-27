@@ -67,6 +67,7 @@ esp_err_t board_exio_write(uint8_t pin, bool level);
 
 void board_display_brightness(int pct);  // 0..100 (CO5300 0x51)
 void board_display_sleep(bool sleep);    // DISPOFF+SLPIN / SLPOUT+DISPON
+void board_display_flip(bool flipped);   // 180 degrees via panel + touch mirroring
 
 // ---- PMIC (AXP2101) ---------------------------------------------------------------
 

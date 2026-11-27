@@ -44,3 +44,5 @@ during the alarm or while someone is using it.
 - New screen: "Running, unlocked" (PAUSE, +1 MIN, +5 MIN).
 - The alarm blinks between the full colour and a darker shade twice a second, not on/off.
 - A faint click sounds for each drum detent.
+- The drum accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to
+  4x. 5 min to 3 h takes about three flicks.

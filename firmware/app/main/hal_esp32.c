@@ -1,4 +1,4 @@
-// hal.h on the real puck: board component + NVS + system time.
+// hal.h on the real puck: board component + NVS + system time + power management.
 // Everything here runs on the LVGL task (the app controller's timer) unless noted.
 
 #include <math.h>
@@ -9,8 +9,11 @@
 
 #include "board.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "hal.h"
+#include "lvgl.h"
+#include "net_time.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -18,15 +21,16 @@ static const char *TAG = "hal";
 
 static bool s_time_valid;
 static hal_puck_config_t s_cfg;
+static bool s_auto_rotate;
 static hal_activity_t s_activity = HAL_ACT_ACTIVE;
 static hal_power_t s_power;
 static int64_t s_power_read_us;
 static nvs_handle_t s_nvs;
 
-// Motion detection from polled accelerometer samples (IMU INT1 can't wake us).
+// Motion / orientation from polled accelerometer samples (IMU INT1 can't wake us).
 static float s_gx, s_gy, s_gz;
 static int64_t s_imu_read_us, s_last_motion_us;
-static bool s_face_down, s_imu_primed;
+static bool s_face_down, s_imu_primed, s_flipped;
 
 #define IMU_PERIOD_US (100 * 1000)
 #define MOTION_G 0.12f
@@ -35,21 +39,116 @@ static bool s_face_down, s_imu_primed;
 
 static const uint32_t k_default_accents[4] = {0xFF9F1C, 0x2EC4B6, 0xE71D73, 0x7B61FF};
 
+// ---- power management -------------------------------------------------------------
+// Light sleep between frames whenever nothing needs the CPU awake. It is blocked while
+// docked (USB console, Wi-Fi, power is free), while someone is using the puck, and during
+// a time sync. Drivers (SPI display, I2C, I2S) hold their own locks during transfers.
+
+static esp_pm_lock_handle_t s_lock_awake, s_lock_fast;
+static bool s_awake_held, s_fast_held;
+
+static void pm_init(void)
+{
+#if CONFIG_PM_ENABLE
+    const esp_pm_config_t pm = {.max_freq_mhz = 240, .min_freq_mhz = 40, .light_sleep_enable = true};
+    esp_err_t err = esp_pm_configure(&pm);
+    if (err != ESP_OK) ESP_LOGE(TAG, "esp_pm_configure: %s", esp_err_to_name(err));
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "puck_awake", &s_lock_awake);
+    esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "puck_fast", &s_lock_fast);
+#endif
+}
+
+static void hold(esp_pm_lock_handle_t lock, bool *held, bool want)
+{
+    if (!lock || *held == want) return;
+    if (want) esp_pm_lock_acquire(lock);
+    else esp_pm_lock_release(lock);
+    *held = want;
+}
+
+static void pm_update(void)
+{
+    const bool active = s_activity == HAL_ACT_ACTIVE;
+    hold(s_lock_awake, &s_awake_held, active || s_power.vbus || net_time_busy());
+    hold(s_lock_fast, &s_fast_held, active);
+}
+
+// ---- battery log (for measuring runtime: docs/power.md) ---------------------------
+// While off the dock, one sample every 5 min goes to NVS. On docking (and at boot) the
+// last session is printed to the serial console as BATLOG lines.
+
+typedef struct {
+    uint16_t minute;  // since the puck left the dock
+    uint16_t mv;
+    uint8_t pct;
+    uint8_t activity;
+    uint16_t reserved;
+} blog_entry_t;
+
+#define BLOG_MAX 96  // 8 h
+#define BLOG_EVERY_US (5LL * 60 * 1000000)
+
+static blog_entry_t s_blog[BLOG_MAX];
+static uint16_t s_blog_n;
+static int64_t s_session_start_us = -1, s_next_blog_us;
+
+static void blog_save(void)
+{
+    if (!s_nvs) return;
+    nvs_set_blob(s_nvs, "blog", s_blog, s_blog_n * sizeof(blog_entry_t));
+    nvs_commit(s_nvs);
+}
+
+static void blog_dump(void)
+{
+    size_t len = sizeof s_blog;
+    if (!s_nvs || nvs_get_blob(s_nvs, "blog", s_blog, &len) != ESP_OK) return;
+    const int n = (int)(len / sizeof(blog_entry_t));
+    ESP_LOGI(TAG, "BATLOG begin (%d samples, minute,mV,pct,activity)", n);
+    for (int i = 0; i < n; i++) {
+        ESP_LOGI(TAG, "BATLOG %u,%u,%u,%u", s_blog[i].minute, s_blog[i].mv, s_blog[i].pct, s_blog[i].activity);
+    }
+    ESP_LOGI(TAG, "BATLOG end");
+}
+
+static void blog_tick(void)
+{
+    const int64_t now = esp_timer_get_time();
+    if (s_power.vbus) {
+        s_session_start_us = -1;
+        return;
+    }
+    if (s_session_start_us < 0) {  // just left the dock: new session
+        s_session_start_us = now;
+        s_blog_n = 0;
+        s_next_blog_us = now;
+    }
+    if (now < s_next_blog_us || s_blog_n >= BLOG_MAX) return;
+    s_next_blog_us = now + BLOG_EVERY_US;
+    s_blog[s_blog_n++] = (blog_entry_t){
+        .minute = (uint16_t)((now - s_session_start_us) / 60000000),
+        .mv = (uint16_t)s_power.battery_mv,
+        .pct = (uint8_t)(s_power.battery_pct < 0 ? 255 : s_power.battery_pct),
+        .activity = (uint8_t)s_activity,
+    };
+    blog_save();
+}
+
 // ---- init (called from app_main before the UI starts) ------------------------------
 
 static void load_puck_config(void)
 {
     s_cfg = (hal_puck_config_t){.id = 1, .accent_rgb = k_default_accents[0], .chime = 0};
-    char tz[64] = "UTC0";
+    char tz[64] = "UTC0", ssid[33] = "", pass[64] = "";
 
-    // Identity lives in its own NVS partition so re-provisioning never touches timer
-    // state (firmware/partitions.csv). Missing values fall back to puck 1 defaults.
+    // Identity lives in its own NVS partition so re-provisioning (tools/provision.py)
+    // never touches timer state. Missing values fall back to puck 1 defaults.
     if (nvs_flash_init_partition("puck") == ESP_OK) {
         nvs_handle_t h;
         if (nvs_open_from_partition("puck", "puck", NVS_READONLY, &h) == ESP_OK) {
             uint8_t u8;
             uint32_t u32;
-            size_t len = sizeof tz;
+            size_t len;
             if (nvs_get_u8(h, "id", &u8) == ESP_OK && u8 >= 1 && u8 <= 4) {
                 s_cfg.id = u8;
                 s_cfg.accent_rgb = k_default_accents[u8 - 1];
@@ -59,7 +158,13 @@ static void load_puck_config(void)
             if (nvs_get_u8(h, "chime", &u8) == ESP_OK) s_cfg.chime = u8;
             if (nvs_get_u8(h, "h24", &u8) == ESP_OK) s_cfg.clock_24h = u8;
             if (nvs_get_u8(h, "flip", &u8) == ESP_OK) s_cfg.flip_gesture = u8;
+            if (nvs_get_u8(h, "rot", &u8) == ESP_OK) s_auto_rotate = u8;
+            len = sizeof tz;
             if (nvs_get_str(h, "tz", tz, &len) != ESP_OK) strcpy(tz, "UTC0");
+            len = sizeof ssid;
+            if (nvs_get_str(h, "ssid", ssid, &len) != ESP_OK) ssid[0] = 0;
+            len = sizeof pass;
+            if (nvs_get_str(h, "pass", pass, &len) != ESP_OK) pass[0] = 0;
             nvs_close(h);
         } else {
             ESP_LOGW(TAG, "puck partition not provisioned: using puck 1 defaults");
@@ -67,7 +172,10 @@ static void load_puck_config(void)
     }
     setenv("TZ", tz, 1);
     tzset();
-    ESP_LOGI(TAG, "puck %d, accent #%06lX, chime %d, TZ %s", s_cfg.id, (unsigned long)s_cfg.accent_rgb, s_cfg.chime, tz);
+    net_time_init(ssid, pass);
+    memset(pass, 0, sizeof pass);
+    ESP_LOGI(TAG, "puck %d, accent #%06lX, chime %d, TZ %s, auto-rotate %d, Wi-Fi %s", s_cfg.id,
+             (unsigned long)s_cfg.accent_rgb, s_cfg.chime, tz, s_auto_rotate, ssid[0] ? "set" : "none");
 }
 
 void hal_esp32_init(void)
@@ -82,14 +190,20 @@ void hal_esp32_init(void)
 
     load_puck_config();
 
-    // System time from the RTC (UTC). SNTP refines it later (Phase 3).
+    // System time from the RTC (UTC). SNTP refines it while docked.
     int64_t utc = 0;
     s_time_valid = board_rtc_get(&utc);
     if (s_time_valid) {
         const struct timeval tv = {.tv_sec = (time_t)utc};
         settimeofday(&tv, NULL);
     }
-    ESP_LOGI(TAG, "RTC time %s", s_time_valid ? "valid" : "NOT valid (ready-at hidden until set)");
+    ESP_LOGI(TAG, "RTC time %s", s_time_valid ? "valid" : "NOT valid (ready-at hidden until synced)");
+
+    blog_dump();
+    pm_init();
+    hal_power_t p;
+    hal_power_get(&p);
+    pm_update();
 }
 
 // ---- time -------------------------------------------------------------------------
@@ -146,6 +260,19 @@ static bool poll_imu(hal_input_t *out)
         return true;
     }
 
+    // Upside down (opt-in until the axis is confirmed on hardware). ASSUMPTION from the
+    // bring-up IMU page: upright reads y about -1 g, upside down y about +1 g.
+    if (s_auto_rotate) {
+        const bool want = s_flipped ? s_gy > -0.6f : s_gy > 0.6f;
+        if (want != s_flipped) {
+            s_flipped = want;
+            board_display_flip(s_flipped);
+            lv_obj_invalidate(lv_screen_active());
+            *out = (hal_input_t){HAL_IN_ROTATION, s_flipped ? HAL_ROT_180 : HAL_ROT_0};
+            return true;
+        }
+    }
+
     const float dx = ax - s_gx, dy = ay - s_gy, dz = az - s_gz;
     if (sqrtf(dx * dx + dy * dy + dz * dz) > MOTION_G && now - s_last_motion_us > MOTION_REPORT_US) {
         s_last_motion_us = now;
@@ -157,6 +284,22 @@ static bool poll_imu(hal_input_t *out)
 
 bool hal_input_poll(hal_input_t *out)
 {
+    hal_power_t p;
+    hal_power_get(&p);  // refreshes the cache at most every 2 s
+    net_time_poll(p.vbus);
+    blog_tick();
+    pm_update();
+
+    int64_t delta_ms;
+    if (net_time_take_result(&delta_ms)) {
+        const bool was_valid = s_time_valid;
+        s_time_valid = true;
+        // Seconds are plenty: timers are shown to the second.
+        *out = (hal_input_t){HAL_IN_TIME_JUMP, (int32_t)(delta_ms / 1000)};
+        if (was_valid && delta_ms > -1000 && delta_ms < 1000) out->type = HAL_IN_NONE;
+        if (out->type != HAL_IN_NONE) return true;
+    }
+
     board_event_t ev;
     while (board_input_get(&ev, 0)) {
         switch (ev.type) {
@@ -166,6 +309,7 @@ bool hal_input_poll(hal_input_t *out)
         case BOARD_EV_BOOT_LONG: *out = (hal_input_t){HAL_IN_BOOT_LONG, 0}; return true;
         case BOARD_EV_VBUS_IN:
             s_power_read_us = 0;
+            blog_dump();
             *out = (hal_input_t){HAL_IN_DOCKED, 0};
             return true;
         case BOARD_EV_VBUS_OUT:
@@ -208,12 +352,14 @@ void hal_set_activity(hal_activity_t a)
 {
     if (a == s_activity) return;
     s_activity = a;
-    // Phase 3: light sleep between frames and slower polling when RUNNING/IDLE.
+    // Button polling: 20 Hz while anything is happening, 10 Hz when idle.
     board_input_set_poll_ms(a == HAL_ACT_IDLE ? 100 : 50);
+    pm_update();
 }
 
 void hal_power_off(void)
 {
+    ESP_LOGW(TAG, "powering off (idle off the dock, or battery critical)");
     board_pmic_power_off();
 }
 

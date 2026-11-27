@@ -145,6 +145,11 @@ i2c_master_bus_handle_t bsp_i2c_get_handle(void);
  */
 esp_err_t bsp_audio_init(const i2s_std_config_t *i2s_config);
 
+/* kitchen-timer-pucks patch: disable both I2S channels. bsp_audio_init() leaves them
+ * enabled, and an enabled channel holds a PM lock that blocks light sleep. After this,
+ * esp_codec_dev_open()/close() enable and disable TX as needed. */
+void bsp_audio_channels_disable(void);
+
 /**
  * @brief Initialize speaker codec device
  *

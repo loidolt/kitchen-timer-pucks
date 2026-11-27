@@ -24,6 +24,9 @@ extern "C" {
 
 #define APP_DEFAULT_READY_S (5 * 60)
 
+#define APP_LOW_BATTERY_PCT 15        // warn on screen
+#define APP_CRITICAL_BATTERY_MV 3350  // idle off the dock below this: power off
+
 // Everything the screen needs to draw one frame.
 typedef struct {
     kt_state_t state;
@@ -37,6 +40,7 @@ typedef struct {
     bool clock_24h;
     bool dock_face;           // idle on the dock: show the dim face
     bool screen_off;          // display is off: touch only wakes
+    bool low_battery;         // off the dock and under APP_LOW_BATTERY_PCT
     int shift_x, shift_y;     // burn-in pixel shift
     hal_power_t power;
     const hal_puck_config_t *puck;

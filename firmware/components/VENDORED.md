@@ -11,6 +11,9 @@
 - Local patch (search for `kitchen-timer-pucks patch`):
   - `bsp_display_get_panel()`, `bsp_display_get_panel_io()`, `bsp_display_get_touch()`
     accessors in `include/bsp/esp32_s3_touch_amoled_1_8.h` and `esp32_s3_touch_amoled_1_8.c`.
+  - `bsp_audio_channels_disable()`: `bsp_audio_init()` leaves both I2S channels enabled,
+    which holds a power-management lock and blocks light sleep. We disable them after
+    init; `esp_codec_dev` then enables TX only while a chime plays.
 - Note: the BSP does not drive the TCA9554 at all. LCD reset (EXIO0), display power
   (EXIO1) and touch reset (EXIO2) float high on the expander's power-on pull-ups. Our
   `board` component drives them explicitly.

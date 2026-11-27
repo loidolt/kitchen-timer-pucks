@@ -100,6 +100,8 @@ esp_err_t board_audio_init(void)
 {
     s_spk = bsp_audio_codec_speaker_init();
     ESP_RETURN_ON_FALSE(s_spk, ESP_FAIL, TAG, "speaker codec init failed");
+    // Idle I2S channels must be off, or they block light sleep (vendored BSP patch).
+    bsp_audio_channels_disable();
     s_lock = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "mutex");
     BaseType_t ok = xTaskCreatePinnedToCore(audio_task, "audio", 4096, NULL, 6, &s_task, 1);

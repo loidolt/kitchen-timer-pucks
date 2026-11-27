@@ -6,6 +6,7 @@ Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) on a magnetic charging dock.
 - [docs/plan.md](docs/plan.md): decisions, power model, phases and dates
 - [docs/hardware.md](docs/hardware.md): pin map, with a source for every pin
 - [docs/ui.md](docs/ui.md): the chosen UI ("Big Type"), screens, screen policy
+- [docs/power.md](docs/power.md): power states, time sync, provisioning, measuring battery life
 
 ## Status
 
@@ -14,7 +15,7 @@ Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) on a magnetic charging dock.
 | 0 Bring-up | Firmware builds. **Waiting for hardware test** (checklist below) |
 | 1 Timer core | Done: state machine, time math, persistence, button gestures. 27 host tests pass |
 | 2 UI | Direction B "Big Type" built and passing the simulator smoke test. Ported: `firmware/app` builds. **Waiting for hardware test** |
-| 3 Power | Not started |
+| 3 Power | Light sleep, SNTP while docked, provisioning, low-battery off, battery log, opt-in rotation. Builds; simulator-tested. **Waiting for hardware test** |
 | 4 Polish | Not started |
 
 ## Layout
@@ -34,7 +35,7 @@ firmware/
     XPowersLib/                  AXP2101 driver, vendored (see VENDORED.md)
   partitions.csv, sdkconfig.common
 tests/      host unit tests
-tools/      gen_fonts.sh
+tools/      gen_fonts.sh, provision.py (per-puck identity), batlog.py (battery runtime)
 assets/     source fonts (Barlow Condensed, OFL)
 docs/
 ```
@@ -124,7 +125,9 @@ cd firmware/app && idf.py build
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
-Until a puck is provisioned (Phase 3), it runs as puck 1 (amber), time zone UTC.
+Until a puck is provisioned it runs as puck 1 (amber), time zone UTC, no Wi-Fi time sync.
+Provision each puck (number, colour, chime, Wi-Fi, time zone): see
+[docs/power.md](docs/power.md#provisioning-a-puck).
 
 ## Bring-up firmware: build and flash
 
@@ -245,3 +248,19 @@ No hardware needed. Covered by the host tests.
       it.
 - [ ] On the dock: dim face with the number and charge after 10 s.
 - [ ] Note any lag in the drum or the countdown.
+
+### Phase 3: power and time (`firmware/app`), after Phase 2 passes
+
+- [ ] Provision each puck (`tools/provision.py`). After a reset, each shows its own number
+      and colour.
+- [ ] On the dock with Wi-Fi provisioned: within about 15 s the monitor logs
+      `synced; clock moved ... ms; RTC updated`, and "ready at" shows the right local time.
+- [ ] Start a timer, dock it, wait for a sync: the time left does not jump.
+- [ ] Sound still works (chimes, drum clicks) after the I2S power patch.
+- [ ] Battery log run A from [docs/power.md](docs/power.md): a 3 h timer off the dock. Send me
+      the `tools/batlog.py` summary.
+- [ ] Optional current measurements B.1–B.5 from docs/power.md.
+- [ ] Idle off the dock for 45 min: the puck switches itself off. PWR turns it back on.
+      Does putting it on the dock also turn it on?
+- [ ] Optional: `auto_rotate=1`, re-provision, turn the puck upside down: the screen flips and
+      touches land under the finger. Note anything that is offset.

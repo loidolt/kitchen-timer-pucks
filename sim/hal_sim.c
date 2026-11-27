@@ -35,6 +35,7 @@ static int s_brightness = 100;
 static bool s_display_on = true;
 static lv_obj_t *s_overlay;
 static hal_activity_t s_activity = HAL_ACT_ACTIVE;
+static int s_power_offs;
 
 static SDL_AudioDeviceID s_audio;
 
@@ -178,6 +179,12 @@ bool sim_control(const char *n)
         s_brightness = 100;
         if (s_overlay) overlay_apply();
         app_init();
+    } else if (!strcmp(n, "battery_low")) {
+        s_battery = 4;  // 3336 mV in the sim's model: below the critical level
+        push(HAL_IN_BATTERY, 0);
+    } else if (!strcmp(n, "battery_ok")) {
+        s_battery = 80;
+        push(HAL_IN_BATTERY, 0);
     } else if (!strcmp(n, "faster")) {
         if (s_speed < 256) s_speed *= 4;
     } else if (!strcmp(n, "slower")) {
@@ -264,7 +271,13 @@ void hal_set_activity(hal_activity_t a)
 
 void hal_power_off(void)
 {
+    s_power_offs++;
     printf("[sim] power off requested\n");
+}
+
+int sim_power_off_count(void)
+{
+    return s_power_offs;
 }
 
 // ---- HAL: display -----------------------------------------------------------------

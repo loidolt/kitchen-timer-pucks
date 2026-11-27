@@ -8,6 +8,8 @@
 //   key NAME                any sim control: pwr, pwr_long, boot, dock, reset, ...
 //   shot FILE.bmp           save the screen
 //   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
+//   expect_poweroffs N      fail unless hal_power_off() has been called N times so far
+//   value                   print state, dial value and time left
 //   echo TEXT
 
 #include "headless.h"
@@ -144,6 +146,17 @@ static void exec(char *cmd)
         } else {
             printf("ok   %s\n", s);
         }
+    } else if (!strcmp(op, "expect_poweroffs") && sscanf(rest, "%d", &a) == 1) {
+        if (sim_power_off_count() != a) {
+            printf("FAIL expect %d power-offs, got %d\n", a, sim_power_off_count());
+            s_failures++;
+        } else {
+            printf("ok   %d power-offs\n", a);
+        }
+    } else if (!strcmp(op, "value")) {
+        const kt_timer_t *t = app_timer();
+        printf("value %s set=%ds remaining=%ds\n", kt_state_name(t->state), (int)t->set_s,
+               (int)(kt_timer_remaining_ms(t, hal_now_ms()) / 1000));
     } else if (!strcmp(op, "echo")) {
         printf("%s\n", rest);
     } else {

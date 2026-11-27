@@ -1,6 +1,6 @@
 # Plan: kitchen timer pucks
 
-Status: approved 2026-11-27. Phase 0 code and Phase 1 done; Phase 0 waiting for hardware test.
+Status: Phases 0–3 coded, built and simulator-tested; everything waiting for hardware test (2026-11-27).
 
 ## Decisions so far
 
@@ -24,6 +24,10 @@ Status: approved 2026-11-27. Phase 0 code and Phase 1 done; Phase 0 waiting for 
 | Motion | Software detection from polled accelerometer samples (QMI8658 low-power 21 Hz). Gyro off | IMU INT1 is on the expander |
 | UI | Direction B "Big Type" (picked from 3 mockups). docs/ui.md | User choice, 2026-11-27 |
 | Ready screen | Shows the last time; PWR starts it. That is "repeat last" | One press for the most common case |
+| Light sleep | esp_pm auto light sleep + tickless idle. Blocked while docked, interacting or syncing. BSP patched to switch idle I2S off | docs/power.md |
+| Time sync | Wi-Fi + SNTP only while docked, every 6 h; clock step applied on the UI thread together with the timers' end-time shift | No false alarms or jumps from a correction |
+| Provisioning | tools/provision.py writes only the `puck` NVS partition from tools/pucks.csv (gitignored) | Re-provisioning keeps timer state and firmware |
+| Auto-rotation | 180° by mirroring panel + touch, opt-in (`auto_rotate`) until verified | Axis sign and panel offset unknown without hardware |
 | Fonts | Barlow Condensed (OFL) → LVGL bitmaps, 4 bpp, uncompressed. Digits only at the big sizes | LVGL can't read compressed fonts without an extra config switch; flash is plentiful |
 
 ## Power model (no bodge)

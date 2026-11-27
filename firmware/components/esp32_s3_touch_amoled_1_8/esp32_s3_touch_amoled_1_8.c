@@ -236,6 +236,13 @@ esp_err_t bsp_audio_init(const i2s_std_config_t *i2s_config)
     return ESP_OK;
 }
 
+/* kitchen-timer-pucks patch (see VENDORED.md) */
+void bsp_audio_channels_disable(void)
+{
+    if (i2s_tx_chan) i2s_channel_disable(i2s_tx_chan);
+    if (i2s_rx_chan) i2s_channel_disable(i2s_rx_chan);
+}
+
 esp_codec_dev_handle_t bsp_audio_codec_speaker_init(void)
 {
     if (i2s_data_if == NULL) {

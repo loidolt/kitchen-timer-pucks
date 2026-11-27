@@ -3,6 +3,8 @@
 #include "bsp/esp-bsp.h"
 #include "esp_check.h"
 #include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_touch.h"
 #include "esp_log.h"
 #include "freertos/task.h"
 
@@ -122,6 +124,20 @@ void board_display_brightness(int pct)
     s_brightness = pct;
     const uint8_t v = (uint8_t)(pct * 255 / 100);
     panel_cmd(0x51, &v, 1);
+}
+
+void board_display_flip(bool flipped)
+{
+    // 180 degrees = mirror both axes in the panel and the touch controller, so LVGL keeps
+    // drawing in its normal orientation at no CPU cost. UNVERIFIED on hardware: the
+    // CST820 variant uses a 16 px x-gap that may need moving to the other side.
+    esp_lcd_panel_handle_t panel = bsp_display_get_panel();
+    esp_lcd_touch_handle_t tp = (esp_lcd_touch_handle_t)bsp_display_get_touch();
+    if (panel) esp_lcd_panel_mirror(panel, flipped, flipped);
+    if (tp) {
+        esp_lcd_touch_set_mirror_x(tp, flipped);
+        esp_lcd_touch_set_mirror_y(tp, flipped);
+    }
 }
 
 void board_display_sleep(bool sleep)

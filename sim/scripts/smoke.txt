@@ -65,9 +65,12 @@ expect alarming
 key pwr
 expect dismissed
 
-# Screen off after 2 min idle: the first PWR press only wakes, the second starts
+# Screen off after 2 min idle: the first PWR press only wakes, the second starts.
+# (While the screen is off the controller ticks at 4 Hz, so presses <250 ms apart
+# both count as the wake.)
 wait 130000
 key pwr
+wait 300
 expect idle
 key pwr
 expect running
@@ -80,3 +83,18 @@ wait 12000
 shot dock.bmp
 key pwr
 expect idle
+
+# Low battery: a running timer is never cut off; once idle off the dock, the puck powers off
+key undock
+key boot_long
+key pwr
+expect running
+key battery_low
+wait 2000
+expect running
+expect_poweroffs 0
+shot low_battery.bmp
+key pwr_long
+expect idle
+wait 200
+expect_poweroffs 1

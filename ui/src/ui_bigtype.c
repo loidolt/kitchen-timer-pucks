@@ -49,7 +49,8 @@ static lv_obj_t *s_dock_num, *s_dock_batt, *s_shield;
 static mode_t s_mode = M_NONE;
 static uint32_t s_accent;
 static uint32_t s_live_until;  // lv tick ms; running touch is live until then
-static int32_t s_drum_y0, s_drum_base, s_drum_steps;
+static int32_t s_drum_last_y, s_drum_travel;  // travel in px x4 (gain)
+static uint32_t s_drum_last_ms;
 static int32_t s_shield_y0;
 static bool s_shield_tracking;
 static char s_cache[8][48];
@@ -137,22 +138,38 @@ static void drum_cb(lv_event_t *e)
     const lv_event_code_t code = lv_event_get_code(e);
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
+    const uint32_t now = lv_tick_get();
     if (code == LV_EVENT_PRESSED) {
         ensure_setting();
-        s_drum_y0 = p.y;
-        s_drum_base = app_timer()->set_s;
-        s_drum_steps = 0;
-    } else if (code == LV_EVENT_PRESSING) {
-        // Swipe up = more: the list follows the finger and larger values sit below.
-        const int32_t steps = (s_drum_y0 - p.y) / DRUM_STEP_PX;
-        if (steps == s_drum_steps) return;
-        int32_t v = s_drum_base;
-        for (int32_t i = 0; i < (steps > 0 ? steps : -steps); i++) v = kt_dial_step(v, steps > 0 ? +1 : -1);
-        if (v < 1) v = kt_dial_step(0, +1);
-        s_drum_steps = steps;
-        click_tick();
-        app_send(KT_EV_SET_DURATION, v);
+        s_drum_last_y = p.y;
+        s_drum_last_ms = now;
+        s_drum_travel = 0;
+        return;
     }
+    if (code != LV_EVENT_PRESSING) return;
+
+    // Pointer acceleration: slow drags move one detent per DRUM_STEP_PX for fine control,
+    // fast swipes count up to 4x, so 5 min -> 3 h is a few flicks, not metres of finger.
+    // Swipe up = more: the list follows the finger and larger values sit below.
+    const int32_t dy = s_drum_last_y - p.y;
+    const uint32_t dt = now - s_drum_last_ms;
+    if (dy == 0 || dt == 0) return;
+    s_drum_last_y = p.y;
+    s_drum_last_ms = now;
+    const int32_t speed_x100 = (dy < 0 ? -dy : dy) * 100 / (int32_t)dt;  // px/ms x100
+    int32_t gain_x4 = 4 + (speed_x100 > 40 ? (speed_x100 - 40) * 12 / 100 : 0);  // 1x..4x
+    if (gain_x4 > 16) gain_x4 = 16;
+    s_drum_travel += dy * gain_x4;
+
+    const int32_t detent = DRUM_STEP_PX * 4;
+    int32_t steps = s_drum_travel / detent;
+    if (steps == 0) return;
+    s_drum_travel -= steps * detent;
+    int32_t v = app_timer()->set_s;
+    for (int32_t i = 0; i < (steps > 0 ? steps : -steps); i++) v = kt_dial_step(v, steps > 0 ? +1 : -1);
+    if (v < 1) v = kt_dial_step(0, +1);
+    click_tick();
+    app_send(KT_EV_SET_DURATION, v);
 }
 
 static const int32_t k_presets[6] = {60, 180, 300, 600, 900, 1800};
@@ -459,6 +476,9 @@ void ui_update(const app_view_t *v)
         if (m == M_PAUSED) {
             snprintf(buf, sizeof buf, "PAUSED");
             lv_obj_set_style_text_color(s_hdr, lv_color_hex(s_accent), 0);
+        } else if (v->low_battery) {
+            snprintf(buf, sizeof buf, "LOW BATTERY");
+            lv_obj_set_style_text_color(s_hdr, lv_color_hex(C_WARN), 0);
         } else if (v->ready_valid) {
             kt_format_clock(v->ready_hour, v->ready_min, v->clock_24h, t, sizeof t);
             snprintf(buf, sizeof buf, "ready %s", t);
