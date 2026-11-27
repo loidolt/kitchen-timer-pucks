@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "kt/alarm.h"
+
 #define DEFAULT_SET_S (5 * 60)
 
 static int32_t clamp_s(int32_t s)
@@ -159,7 +161,10 @@ unsigned kt_timer_handle(kt_timer_t *t, const kt_event_t *ev, int64_t now_ms)
             // Snooze: a fresh short run. Keeps last_s as the original duration.
             return r | start(t, ev->arg, now_ms, false) | KT_R_ALARM_STOP;
         case KT_EV_CANCEL: return r | go_idle(t, now_ms) | KT_R_ALARM_STOP;
-        case KT_EV_TICK: return r;
+        case KT_EV_TICK:
+            // Unattended for an hour: stop, so the puck can dim and power down.
+            if (now_ms - t->alarm_start_ms >= KT_ALARM_GIVE_UP_MS) return r | go_idle(t, now_ms) | KT_R_ALARM_STOP;
+            return r;
         default: return r | KT_R_IGNORED;
         }
 

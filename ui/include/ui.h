@@ -1,6 +1,5 @@
 // Screen interface. The app controller calls these; a screen implementation draws.
-// Today: ui_debug.c (a functional placeholder). Phase 2 replaces it with the chosen
-// visual direction behind the same three functions.
+// The implementation is ui_bigtype.c (docs/ui.md).
 
 #pragma once
 

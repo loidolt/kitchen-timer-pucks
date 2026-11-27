@@ -52,7 +52,10 @@ wait 301000
 expect alarming
 tap 184 369
 expect dismissed
-wait 6000
+# PWR on the "done" screen starts the time shown, like on the ready screen
+key pwr
+expect running
+key pwr_long
 expect idle
 
 # Reset while alarming: the alarm resumes after boot
@@ -89,13 +92,19 @@ key undock
 key pwr
 expect running
 key battery_low
-wait 2000
+wait 20000
 expect running
 expect_poweroffs 0
 shot low_battery.bmp
 key pwr_long
 expect idle
-wait 200
+# A short dip is not "empty": it has to stay low 5 s, then BATTERY EMPTY shows for 3 s
+wait 4000
+expect_poweroffs 0
+wait 2000
+shot battery_empty.bmp
+expect_poweroffs 0
+wait 3000
 expect_poweroffs 1
 
 # Settings: BOOT long opens them on the ready screen; rows toggle; they survive a reset
@@ -133,3 +142,67 @@ shot peer_banner.bmp
 key peer_stop3
 wait 200
 expect idle
+
+# The banner lights a sleeping puck, but the first PWR press or touch still only wakes it
+wait 20000
+key peer_alarm3
+wait 1000
+key pwr
+expect idle
+key peer_stop3
+wait 20000
+key peer_alarm3
+wait 1000
+tap 184 417
+expect idle
+key peer_stop3
+key pwr_long
+
+# Clock correction (SNTP): time left never changes, also with a press in the same tick
+key undock
+key pwr
+wait 10000
+expect_remaining 588 590
+key jump
+expect_remaining 588 590
+keys jump pwr
+expect paused
+expect_remaining 588 590
+keys jump_back pwr
+expect running
+expect_remaining 588 590
+keys jump_first pwr
+expect paused
+expect_remaining 588 590
+key pwr
+wait 1000
+expect running
+expect_remaining 587 589
+key pwr_long
+expect idle
+
+# An alarm nobody dismisses gives up after an hour; off the dock the puck then goes off
+key pwr
+wait 601000
+expect alarming
+wait 3540000
+expect alarming
+wait 70000
+expect idle
+
+# A forgotten pause: screen off after 10 min; PWR wakes it, still paused; reset keeps it
+key motion
+wait 300
+key pwr
+expect running
+wait 5000
+key pwr
+expect paused
+wait 660000
+key pwr
+wait 300
+expect paused
+key reset
+wait 100
+expect paused
+expect_remaining 594 596

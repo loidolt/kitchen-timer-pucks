@@ -13,6 +13,10 @@ typedef enum {
 // ESP-NOW channel while not connected to an access point. All pucks use the same one.
 #define RADIO_PEER_CHANNEL 1
 
+// Bring the Wi-Fi stack up without starting the radio (no current drawn). Call once at
+// boot so the first radio_acquire(), which may be the moment an alarm starts, does not
+// stall the UI thread with the one-time driver set-up.
+bool radio_prepare(void);
 bool radio_acquire(radio_user_t user);  // false if the Wi-Fi stack failed to start
 void radio_release(radio_user_t user);
 bool radio_in_use(void);

@@ -171,9 +171,14 @@ bool sim_control(const char *n)
         if (s_disp) lv_display_set_rotation(s_disp, s_rot180 ? LV_DISPLAY_ROTATION_180 : LV_DISPLAY_ROTATION_0);
         push(HAL_IN_ROTATION, s_rot180 ? HAL_ROT_180 : HAL_ROT_0);
     } else if (!strcmp(n, "jump")) {
-        // SNTP-style correction: clock was 60 s slow.
-        s_epoch_ms += 60000;
+        // SNTP-style correction: clock was 60 s slow. As on the device, the clock is
+        // stepped when the event is delivered (hal_input_poll), not here.
         push(HAL_IN_TIME_JUMP, 60);
+    } else if (!strcmp(n, "jump_back")) {
+        push(HAL_IN_TIME_JUMP, -60);
+    } else if (!strcmp(n, "jump_first")) {
+        // First sync of a clock that sat at 1970: decades forward.
+        push(HAL_IN_TIME_JUMP, 1700000000);
     } else if (!strcmp(n, "reset")) {
         // Brownout / watchdog reset: drop RAM state, keep "flash" and the RTC.
         printf("[sim] reset\n");
@@ -265,6 +270,7 @@ bool hal_input_poll(hal_input_t *out)
     if (s_qhead == s_qtail) return false;
     *out = s_queue[s_qhead];
     s_qhead = (s_qhead + 1) % QLEN;
+    if (out->type == HAL_IN_TIME_JUMP) s_epoch_ms += (int64_t)out->arg * 1000;
     return true;
 }
 

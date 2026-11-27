@@ -87,8 +87,9 @@ the ESP32 from deep sleep as the board ships.
   it two ways: poll EXIO4, or read the AXP2101 power-key short/long-press IRQ status
   ([PMU] enables `XPOWERS_AXP2101_PKEY_SHORT_IRQ | PKEY_LONG_IRQ`). The AXP2101 also uses
   `PWRON` to power the board on, and a long hold powers it off. The off-time is set in AXP2101
-  registers, and [DOCS] says 6 s. **VERIFY**: confirm we can disable or lengthen long-press
-  power-off so a long hold never kills a running timer.
+  registers, and [DOCS] says 6 s. Firmware sets it to 10 s (`board_pmic.cpp`,
+  `setPowerKeyPressOffTime`) and treats 1.5 s as its own long press. **VERIFY** on the
+  board that the hold really takes 10 s (README, Phase 0 "Keys").
 - **BOOT** (Key1): GPIO0, low = pressed, direct GPIO, can wake from any sleep.
 
 ## I2C bus devices (GPIO14 SCL / GPIO15 SDA)

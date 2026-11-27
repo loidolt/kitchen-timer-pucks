@@ -55,7 +55,14 @@ static int32_t s_drum_last_y, s_drum_travel;  // travel in px x4 (gain)
 static uint32_t s_drum_last_ms;
 static int32_t s_shield_y0;
 static bool s_shield_tracking;
-static char s_cache[8][48];
+static char s_cache[6 + APP_SET_COUNT][48];
+#define CACHE_SLOTS (sizeof s_cache / sizeof s_cache[0])
+// Last colours written by ui_update(). LVGL repaints an object on every style write, even
+// when the value is unchanged, so anything set per tick goes through these.
+#define NO_COLOR 0xFFFFFFFFu
+static uint32_t s_hdr_color, s_banner_color;
+static int s_blink;
+static bool s_wake_only;  // ready screen lit only for another puck's banner: touch just wakes
 
 // ---- small helpers ----------------------------------------------------------------
 
@@ -66,6 +73,13 @@ static void set_text(lv_obj_t *l, int slot, const char *text)
     if (strcmp(s_cache[slot], text) == 0) return;
     snprintf(s_cache[slot], sizeof s_cache[slot], "%s", text);
     lv_label_set_text(l, text);
+}
+
+static void hdr_color(uint32_t rgb)
+{
+    if (rgb == s_hdr_color) return;
+    s_hdr_color = rgb;
+    lv_obj_set_style_text_color(s_hdr, lv_color_hex(rgb), 0);
 }
 
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
@@ -234,7 +248,7 @@ static void shield_cb(lv_event_t *e)
     const lv_event_code_t code = lv_event_get_code(e);
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
-    if (s_mode == M_DOCK || s_mode == M_OFF) {
+    if (s_mode == M_DOCK || s_mode == M_OFF || s_wake_only) {
         if (code == LV_EVENT_PRESSED) app_wake();
         return;
     }
@@ -439,6 +453,13 @@ static void enter_mode(mode_t m)
     lv_obj_align(s_ghost_hi, LV_ALIGN_TOP_MID, 0, 50);
     lv_obj_align(s_ghost_lo, LV_ALIGN_TOP_MID, 0, 274);
 
+    if (run || m == M_PAUSED) {
+        lv_obj_set_style_bg_color(s_tide, m == M_PAUSED ? lv_color_white() : lv_color_hex(s_accent), 0);
+        lv_obj_set_style_bg_opa(s_tide, m == M_PAUSED ? 18 : 51, 0);
+        lv_obj_set_style_border_color(s_tide, lv_color_hex(s_accent), 0);
+        lv_obj_set_style_border_opa(s_tide, m == M_PAUSED ? LV_OPA_TRANSP : 153, 0);
+    }
+
     if (m == M_PAUSED) {
         style_filled(s_primary, s_primary_lbl, s_accent, 0x000000);
         lv_obj_set_pos(s_primary, 16, 284);
@@ -464,7 +485,9 @@ static void enter_mode(mode_t m)
             style_outline(s_pair_btn[i], s_pair_lbl[i], 0x000000, 0x000000);
         }
     }
-    for (int i = 0; i < 8; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
+    for (size_t i = 0; i < CACHE_SLOTS; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
+    s_hdr_color = s_banner_color = NO_COLOR;
+    s_blink = -1;
 }
 
 // ---- public -----------------------------------------------------------------------
@@ -502,15 +525,18 @@ void ui_update(const app_view_t *v)
         if (hi > val) kt_format_duration(hi, buf, sizeof buf);
         else buf[0] = 0;
         set_text(s_ghost_lo, 2, buf);
-        if (!v->power.vbus && v->power.battery_pct >= 0 && v->power.battery_pct < 20) {
+        if (v->battery_empty) {
+            snprintf(buf, sizeof buf, "BATTERY EMPTY");
+            hdr_color(C_WARN);
+        } else if (!v->power.vbus && v->power.battery_pct >= 0 && v->power.battery_pct < 20) {
             snprintf(buf, sizeof buf, "battery %d%%", v->power.battery_pct);
-            lv_obj_set_style_text_color(s_hdr, lv_color_hex(C_WARN), 0);
+            hdr_color(C_WARN);
         } else if (v->state == KT_STATE_DISMISSED) {
             snprintf(buf, sizeof buf, "DONE");
-            lv_obj_set_style_text_color(s_hdr, lv_color_hex(s_accent), 0);
+            hdr_color(s_accent);
         } else {
             snprintf(buf, sizeof buf, "swipe up / down");
-            lv_obj_set_style_text_color(s_hdr, lv_color_hex(0x8A8A8A), 0);
+            hdr_color(0x8A8A8A);
         }
         set_text(s_hdr, 3, buf);
         break;
@@ -520,16 +546,19 @@ void ui_update(const app_view_t *v)
     case M_PAUSED: {
         kt_format_duration(v->display_s, buf, sizeof buf);
         set_text(s_digits, 0, buf);
-        if (m == M_PAUSED) {
+        if (m == M_PAUSED && v->battery_empty) {
+            snprintf(buf, sizeof buf, "BATTERY EMPTY");
+            hdr_color(C_WARN);
+        } else if (m == M_PAUSED) {
             snprintf(buf, sizeof buf, "PAUSED");
-            lv_obj_set_style_text_color(s_hdr, lv_color_hex(s_accent), 0);
+            hdr_color(s_accent);
         } else if (v->low_battery) {
             snprintf(buf, sizeof buf, "LOW BATTERY");
-            lv_obj_set_style_text_color(s_hdr, lv_color_hex(C_WARN), 0);
+            hdr_color(C_WARN);
         } else if (v->ready_valid) {
             kt_format_clock(v->ready_hour, v->ready_min, v->clock_24h, t, sizeof t);
             snprintf(buf, sizeof buf, "ready %s", t);
-            lv_obj_set_style_text_color(s_hdr, lv_color_hex(C_DIM), 0);
+            hdr_color(C_DIM);
         } else {
             buf[0] = 0;
         }
@@ -537,10 +566,6 @@ void ui_update(const app_view_t *v)
         const int32_t h = (1000 - v->progress_pm) * H / 1000;
         lv_obj_set_height(s_tide, h);
         lv_obj_set_y(s_tide, H - h);
-        lv_obj_set_style_bg_color(s_tide, m == M_PAUSED ? lv_color_white() : lv_color_hex(s_accent), 0);
-        lv_obj_set_style_bg_opa(s_tide, m == M_PAUSED ? 18 : 51, 0);
-        lv_obj_set_style_border_color(s_tide, lv_color_hex(s_accent), 0);
-        lv_obj_set_style_border_opa(s_tide, m == M_PAUSED ? LV_OPA_TRANSP : 153, 0);
         break;
     }
     case M_ALARM: {
@@ -548,10 +573,13 @@ void ui_update(const app_view_t *v)
         snprintf(buf, sizeof buf, MINUS "%d:%02d", (int)(o / 60), (int)(o % 60));
         set_text(s_digits, 0, buf);
         set_text(s_hdr, 3, "DONE");
-        lv_obj_set_style_text_color(s_hdr, lv_color_black(), 0);
+        hdr_color(0x000000);
         // Gentle blink: full colour and a darker shade, twice a second.
-        const bool phase = (lv_tick_get() / 500) % 2;
-        lv_obj_set_style_bg_color(s_root, phase ? lv_color_darken(lv_color_hex(s_accent), 60) : lv_color_hex(s_accent), 0);
+        const int phase = (int)((lv_tick_get() / 500) % 2);
+        if (phase != s_blink) {
+            s_blink = phase;
+            lv_obj_set_style_bg_color(s_root, phase ? lv_color_darken(lv_color_hex(s_accent), 60) : lv_color_hex(s_accent), 0);
+        }
         break;
     }
     case M_DOCK: {
@@ -565,18 +593,29 @@ void ui_update(const app_view_t *v)
                  v->time_valid ? "OK" : "NOT SET");
         set_text(s_set_info, 4, buf);
         set_text(s_hdr, 3, "SETTINGS");
-        lv_obj_set_style_text_color(s_hdr, lv_color_hex(s_accent), 0);
-        for (int i = 0; i < APP_SET_COUNT; i++) lv_label_set_text(s_set_val[i], app_setting_value((app_setting_t)i));
+        hdr_color(s_accent);
+        for (int i = 0; i < APP_SET_COUNT; i++) set_text(s_set_val[i], 6 + i, app_setting_value((app_setting_t)i));
         break;
     }
     default: break;
+    }
+
+    // Lit only to show the banner: the shield stays up so a stray touch can't start a timer.
+    if (m == M_READY) {
+        s_wake_only = v->wake_only;
+        show(s_shield, s_wake_only);
+    } else {
+        s_wake_only = false;
     }
 
     const bool banner = v->peer_id && m != M_ALARM && m != M_SETTINGS && m != M_OFF;
     show(s_banner, banner);
     if (m == M_READY) show(s_ghost_hi, !banner);  // the banner sits where the ghost value is
     if (banner) {
-        lv_obj_set_style_bg_color(s_banner, lv_color_hex(v->peer_accent), 0);
+        if (v->peer_accent != s_banner_color) {
+            s_banner_color = v->peer_accent;
+            lv_obj_set_style_bg_color(s_banner, lv_color_hex(v->peer_accent), 0);
+        }
         snprintf(buf, sizeof buf, "PUCK %d IS DONE", v->peer_id);
         set_text(s_banner_lbl, 5, buf);
     }

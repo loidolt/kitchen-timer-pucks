@@ -231,6 +231,41 @@ static void test_invalid_events_are_flagged(void)
     CHECK_EQ(kt_timer_remaining_ms(&t, T0), S(60));
 }
 
+static void test_unattended_alarm_gives_up(void)
+{
+    kt_timer_t t;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);
+    ev(&t, KT_EV_TICK, 0, T0 + S(60));
+    CHECK_EQ(t.state, KT_STATE_ALARMING);
+
+    unsigned r = ev(&t, KT_EV_TICK, 0, T0 + S(60) + KT_ALARM_GIVE_UP_MS - 1);
+    CHECK_EQ(t.state, KT_STATE_ALARMING);
+    CHECK_EQ(r, KT_R_NONE);
+
+    r = ev(&t, KT_EV_TICK, 0, T0 + S(60) + KT_ALARM_GIVE_UP_MS);
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+    CHECK(r & KT_R_ALARM_STOP);
+    CHECK(r & KT_R_PERSIST);
+    CHECK_EQ(t.last_s, 60);  // "repeat last" survives
+    // The give-up point is where the escalation schedule goes silent.
+    CHECK_EQ(kt_alarm_level(KT_ALARM_GIVE_UP_MS), KT_ALARM_SILENT);
+    CHECK(kt_alarm_level(KT_ALARM_GIVE_UP_MS - 1) != KT_ALARM_SILENT);
+
+    // Found long after the end (battery was flat for a day): alarming for one tick so
+    // the app can react, then idle.
+    kt_timer_t back;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 60, T0);
+    kt_timer_save(&t, T0, &s);
+    CHECK(kt_timer_restore(&back, &s, T0 + S(86400), true));
+    CHECK_EQ(back.state, KT_STATE_ALARMING);
+    r = ev(&back, KT_EV_TICK, 0, T0 + S(86400));
+    CHECK_EQ(back.state, KT_STATE_IDLE);
+    CHECK(r & KT_R_ALARM_STOP);
+}
+
 // ---- Time math --------------------------------------------------------------------
 
 static void test_display_rounds_up(void)
@@ -593,6 +628,7 @@ int main(void)
     RUN(test_expiry_detected_on_any_event);
     RUN(test_long_press_cancels);
     RUN(test_invalid_events_are_flagged);
+    RUN(test_unattended_alarm_gives_up);
     RUN(test_display_rounds_up);
     RUN(test_progress);
     RUN(test_time_jump_keeps_remaining);

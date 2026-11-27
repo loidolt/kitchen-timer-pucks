@@ -79,7 +79,7 @@ typedef enum {
 
 void hal_set_activity(hal_activity_t a);
 
-// Turn the whole puck off (AXP2101). Never called while a timer is running.
+// Turn the whole puck off (AXP2101). Never called while a timer is running or alarming.
 void hal_power_off(void);
 
 // ---- Display ----------------------------------------------------------------------
@@ -87,7 +87,7 @@ void hal_power_off(void);
 typedef enum { HAL_ROT_0 = 0, HAL_ROT_180 = 2 } hal_rotation_t;
 
 void hal_display_set_brightness(int pct);  // 0..100
-void hal_display_set_on(bool on);          // off: panel blank and asleep, touch ignored
+void hal_display_set_on(bool on);          // off: panel asleep; touch may not wake it (PWR, motion do)
 
 // ---- Audio ------------------------------------------------------------------------
 

@@ -30,12 +30,12 @@ typedef enum {
     KT_STATE_SETTING,    // choosing a duration
     KT_STATE_RUNNING,    // counting down to end_ms
     KT_STATE_PAUSED,     // frozen with remaining_ms left
-    KT_STATE_ALARMING,   // reached zero, alarm sounding
+    KT_STATE_ALARMING,   // reached zero, alarm sounding; idle again after KT_ALARM_GIVE_UP_MS
     KT_STATE_DISMISSED,  // alarm acknowledged; brief "done" screen, then idle
 } kt_state_t;
 
 typedef enum {
-    KT_EV_TICK = 0,       // periodic; drives RUNNING -> ALARMING and timeouts
+    KT_EV_TICK = 0,       // periodic; drives RUNNING -> ALARMING, timeouts, alarm give-up
     KT_EV_BUTTON,         // primary button short press (context action)
     KT_EV_BUTTON_LONG,    // primary button long press (cancel / dismiss)
     KT_EV_EDIT,           // open the setter (from IDLE/DISMISSED); arg ignored
@@ -61,7 +61,7 @@ enum {
     KT_R_CHANGED = 1 << 0,      // anything visible changed (state, duration, end)
     KT_R_PERSIST = 1 << 1,      // durable state changed; caller should save
     KT_R_ALARM_START = 1 << 2,  // alarm just began
-    KT_R_ALARM_STOP = 1 << 3,   // alarm just ended (dismiss, snooze, cancel)
+    KT_R_ALARM_STOP = 1 << 3,   // alarm just ended (dismiss, snooze, cancel, gave up)
     KT_R_IGNORED = 1 << 4,      // event not valid in this state
 };
 

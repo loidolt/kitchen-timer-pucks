@@ -2,6 +2,8 @@
 //
 // Charging is configured for a 200 mAh LiPo (docs/plan.md "Decisions so far"):
 //   constant current 100 mA (0.5C), precharge 25 mA, termination 25 mA, 4.20 V.
+// Every charge setting is read back after writing; if one does not stick, charging is
+// disabled and board_pmic_init() reports an error (charger_configure()).
 // Settings we are not sure of are marked UNSURE and listed in the README checklist.
 
 #include <string.h>
@@ -56,6 +58,47 @@ static int charge_mv_from_reg(int opt)
     }
 }
 
+// Read-modify-write one register field and read it back. Three tries.
+static bool set_field(uint8_t reg, uint8_t mask, uint8_t value)
+{
+    for (int attempt = 0; attempt < 3; attempt++) {
+        uint8_t v = 0;
+        if (pmic_read(0, reg, &v, 1) != 0) continue;
+        uint8_t want = (uint8_t)((v & ~mask) | (value & mask));
+        if (pmic_write(0, reg, &want, 1) != 0) continue;
+        if (pmic_read(0, reg, &v, 1) == 0 && (v & mask) == (value & mask)) return true;
+    }
+    ESP_LOGE(TAG, "reg 0x%02x: could not set field 0x%02x to 0x%02x", reg, mask, value);
+    return false;
+}
+
+// Charge settings are written straight to the registers and read back, not through
+// XPowersLib's setters. In the vendored copy:
+//   - setChargerTerminationCurr() reads REG 63H but writes the result to REG 62H, the
+//     constant-current register, so it replaces the charge current with a wrong value;
+//   - setPrechargeCurr() and setChargeTargetVoltage() mask only two bits of fields that
+//     are four and three bits wide, so old high bits survive.
+// Field layout per the AXP2101 datasheet, matching the library's own enum ranges:
+//   61H [3:0] precharge, 25 mA steps      62H [4:0] constant current (4 = 100 mA)
+//   63H [4] termination on, [3:0] 25 mA steps      64H [2:0] target voltage (3 = 4.2 V)
+// If any field cannot be confirmed, charging is switched off: no charge beats a wrong one.
+static bool charger_configure(void)
+{
+    s_pmu.disableCellbatteryCharge();  // nothing flows while the settings are in flux
+    bool ok = true;
+    ok &= set_field(XPOWERS_AXP2101_IPRECHG_SET, 0x0F, XPOWERS_AXP2101_PRECHARGE_25MA);
+    ok &= set_field(XPOWERS_AXP2101_ITERM_CHG_SET_CTRL, 0x1F, 0x10 | XPOWERS_AXP2101_CHG_ITERM_25MA);
+    ok &= set_field(XPOWERS_AXP2101_CV_CHG_VOL_SET, 0x07, XPOWERS_AXP2101_CHG_VOL_4V2);
+    ok &= set_field(XPOWERS_AXP2101_ICC_CHG_SET, 0x1F, XPOWERS_AXP2101_CHG_CUR_100MA);
+    if (ok) {
+        s_pmu.enableCellbatteryCharge();
+    } else {
+        s_pmu.disableCellbatteryCharge();
+        ESP_LOGE(TAG, "CHARGER NOT CONFIGURED: charging disabled");
+    }
+    return ok;
+}
+
 extern "C" esp_err_t board_pmic_init(void)
 {
     i2c_device_config_t cfg = {};
@@ -72,16 +115,12 @@ extern "C" esp_err_t board_pmic_init(void)
     // ---- Charger: conservative for a 200 mAh cell -------------------------------
     // The board has no battery thermistor; with TS sensing on, charging misbehaves
     // (Waveshare's own example says so).
-    s_pmu.disableTSPinMeasure();
-    s_pmu.setPrechargeCurr(XPOWERS_AXP2101_PRECHARGE_25MA);
-    s_pmu.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_100MA);
-    s_pmu.setChargerTerminationCurr(XPOWERS_AXP2101_CHG_ITERM_25MA);
-    s_pmu.enableChargerTerminationLimit();
-    s_pmu.setChargeTargetVoltage(XPOWERS_AXP2101_CHG_VOL_4V2);
+    if (!s_pmu.disableTSPinMeasure()) ESP_LOGW(TAG, "TS pin measure: write failed");
+    const bool charger_ok = charger_configure();
 
     // Input from the dock: 100 mA charge + ~100 mA system. 500 mA limit is plenty and
     // keeps four pucks well inside one USB-C supply.
-    s_pmu.setVbusCurrentLimit(XPOWERS_AXP2101_VBUS_CUR_LIM_500MA);
+    if (!s_pmu.setVbusCurrentLimit(XPOWERS_AXP2101_VBUS_CUR_LIM_500MA)) ESP_LOGW(TAG, "VBUS limit: write failed");
 
     // ---- Measurements ------------------------------------------------------------
     s_pmu.enableBattDetection();
@@ -115,7 +154,7 @@ extern "C" esp_err_t board_pmic_init(void)
              charge_ma_from_reg(s_pmu.getChargerConstantCurr()),
              charge_mv_from_reg(s_pmu.getChargeTargetVoltage()), s_pmu.isVbusIn() ? "in" : "out",
              s_pmu.getBattVoltage());
-    return ESP_OK;
+    return charger_ok ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
 extern "C" void board_pmic_status(board_pmic_status_t *out)

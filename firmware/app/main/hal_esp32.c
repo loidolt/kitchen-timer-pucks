@@ -15,6 +15,7 @@
 #include "lvgl.h"
 #include "net_time.h"
 #include "peers.h"
+#include "radio.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -45,12 +46,22 @@ static bool s_peer_listen_wanted, s_peer_listening;
 static const uint32_t k_default_accents[4] = {0xFF9F1C, 0x2EC4B6, 0xE71D73, 0x7B61FF};
 
 // ---- power management -------------------------------------------------------------
-// Light sleep between frames whenever nothing needs the CPU awake. It is blocked while
-// docked (USB console, Wi-Fi, power is free), while someone is using the puck, and during
-// a time sync. Drivers (SPI display, I2C, I2S) hold their own locks during transfers.
+// Light sleep whenever nothing needs the CPU awake. It is blocked while docked (USB
+// console, Wi-Fi, power is free), while someone is using the puck, during a time sync,
+// and while the screen is on. Drivers (SPI display, I2C, I2S) hold their own locks during
+// transfers.
+//
+// Why "while the screen is on": the touch controller reports through an edge interrupt on
+// GPIO21 (BSP + esp_lvgl_port event mode). Asleep, the edge is not seen, and waking on the
+// pin does not help: gpio_wakeup_enable() replaces the edge interrupt with a level one,
+// and the INT pulse is over before the chip is back up. So with the screen on the CPU
+// stays awake (the clock still drops to 40 MHz) and touch behaves as without power
+// management. With the screen off, touch may not wake the puck; PWR and picking it up do.
+// To revisit on hardware if the running-screen current is too high.
 
 static esp_pm_lock_handle_t s_lock_awake, s_lock_fast;
 static bool s_awake_held, s_fast_held;
+static bool s_display_on = true;
 
 static void pm_init(void)
 {
@@ -74,13 +85,16 @@ static void hold(esp_pm_lock_handle_t lock, bool *held, bool want)
 static void pm_update(void)
 {
     const bool active = s_activity == HAL_ACT_ACTIVE;
-    hold(s_lock_awake, &s_awake_held, active || s_power.vbus || net_time_busy() || peers_busy());
+    hold(s_lock_awake, &s_awake_held, active || s_display_on || s_power.vbus || net_time_busy() || peers_busy());
     hold(s_lock_fast, &s_fast_held, active);
 }
 
 // ---- battery log (for measuring runtime: docs/power.md) ---------------------------
 // While off the dock, one sample every 5 min goes to NVS. On docking (and at boot) the
-// last session is printed to the serial console as BATLOG lines.
+// last session is printed to the serial console as BATLOG lines. A session starts when
+// the puck leaves the dock. Booting off the dock (PWR after the idle power-off) carries
+// the stored session on, so the log survives until the puck is docked and read; time
+// spent switched off is not counted in the minutes.
 
 typedef struct {
     uint16_t minute;  // since the puck left the dock
@@ -96,6 +110,7 @@ typedef struct {
 static blog_entry_t s_blog[BLOG_MAX];
 static uint16_t s_blog_n;
 static int64_t s_session_start_us = -1, s_next_blog_us;
+static bool s_blog_docked_seen;  // on the dock at least once since boot
 
 static void blog_save(void)
 {
@@ -109,6 +124,7 @@ static void blog_dump(void)
     size_t len = sizeof s_blog;
     if (!s_nvs || nvs_get_blob(s_nvs, "blog", s_blog, &len) != ESP_OK) return;
     const int n = (int)(len / sizeof(blog_entry_t));
+    s_blog_n = (uint16_t)n;  // RAM copy now matches flash
     ESP_LOGI(TAG, "BATLOG begin (%d samples, minute,mV,pct,activity)", n);
     for (int i = 0; i < n; i++) {
         ESP_LOGI(TAG, "BATLOG %u,%u,%u,%u", s_blog[i].minute, s_blog[i].mv, s_blog[i].pct, s_blog[i].activity);
@@ -120,12 +136,17 @@ static void blog_tick(void)
 {
     const int64_t now = esp_timer_get_time();
     if (s_power.vbus) {
+        s_blog_docked_seen = true;
         s_session_start_us = -1;
         return;
     }
-    if (s_session_start_us < 0) {  // just left the dock: new session
-        s_session_start_us = now;
-        s_blog_n = 0;
+    if (s_session_start_us < 0) {
+        if (s_blog_docked_seen || s_blog_n == 0) {  // just left the dock: new session
+            s_session_start_us = now;
+            s_blog_n = 0;
+        } else {  // booted off the dock: continue the stored session
+            s_session_start_us = now - (int64_t)s_blog[s_blog_n - 1].minute * 60000000;
+        }
         s_next_blog_us = now;
     }
     if (now < s_next_blog_us || s_blog_n >= BLOG_MAX) return;
@@ -180,6 +201,7 @@ static void load_puck_config(void)
     s_auto_rotate = s_cfg.auto_rotate;
     net_time_init(ssid, pass);
     peers_init(s_cfg.id, s_cfg.accent_rgb, s_cfg.chime);
+    if (!radio_prepare()) ESP_LOGW(TAG, "Wi-Fi stack not ready: no time sync or alarm sync");
     memset(pass, 0, sizeof pass);
     ESP_LOGI(TAG, "puck %d, accent #%06lX, chime %d, TZ %s, auto-rotate %d, Wi-Fi %s", s_cfg.id,
              (unsigned long)s_cfg.accent_rgb, s_cfg.chime, tz, s_auto_rotate, ssid[0] ? "set" : "none");
@@ -391,8 +413,6 @@ void hal_power_off(void)
 
 // ---- display ----------------------------------------------------------------------
 
-static bool s_display_on = true;
-
 void hal_display_set_brightness(int pct)
 {
     board_display_brightness(pct);
@@ -402,6 +422,7 @@ void hal_display_set_on(bool on)
 {
     if (on == s_display_on) return;
     s_display_on = on;
+    pm_update();
     board_display_sleep(!on);
 }
 

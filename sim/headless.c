@@ -6,6 +6,8 @@
 //   hold X Y MS             finger down for MS
 //   drag X1 Y1 X2 Y2 MS     finger moves in a straight line
 //   key NAME                any sim control: pwr, pwr_long, boot, dock, reset, ...
+//   keys NAME NAME          two controls in the same controller tick
+//   expect_remaining LO HI  fail unless the time left (s) is within LO..HI
 //   shot FILE.bmp           save the screen
 //   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
 //   expect_poweroffs N      fail unless hal_power_off() has been called N times so far
@@ -161,6 +163,20 @@ static void exec(char *cmd)
             s_failures++;
         }
         run_ms(60);
+    } else if (!strcmp(op, "keys") && sscanf(rest, "%127s %127s", s, s + 128) == 2) {
+        if (!sim_control(s) || !sim_control(s + 128)) {
+            printf("unknown key in '%s'\n", rest);
+            s_failures++;
+        }
+        run_ms(60);
+    } else if (!strcmp(op, "expect_remaining") && sscanf(rest, "%d %d", &a, &b) == 2) {
+        const int left = (int)(kt_timer_remaining_ms(app_timer(), hal_now_ms()) / 1000);
+        if (left < a || left > b) {
+            printf("FAIL expect %d..%d s left, got %d\n", a, b, left);
+            s_failures++;
+        } else {
+            printf("ok   %d s left\n", left);
+        }
     } else if (!strcmp(op, "shot") && sscanf(rest, "%255s", s) == 1) {
         if (write_bmp(s)) printf("shot %s\n", s);
         else {

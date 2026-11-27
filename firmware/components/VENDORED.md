@@ -27,6 +27,13 @@
 - Why vendored: not on the Espressif registry. This copy is the one Waveshare builds
   under ESP-IDF 5.5 for this exact board.
 - No local changes.
+- Known defects in this copy, worked around in `board/board_pmic.cpp` (which writes the
+  charge registers itself and reads them back):
+  - `setChargerTerminationCurr()` reads REG 63H and writes the result to REG 62H, the
+    constant-current register. Called after `setChargerConstantCurr()`, it replaces the
+    charge current. **Do not call it.**
+  - `setPrechargeCurr()` masks two bits of a four-bit field, `setChargeTargetVoltage()` two
+    bits of a three-bit field: old high bits survive, and the getters hide them.
 
 **Do not flash Waveshare's `90_axp2101_pmu` example onto a puck.** It sets 400 mA charge
 current, which is 2C for the 200 mAh cell.

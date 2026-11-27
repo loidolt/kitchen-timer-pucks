@@ -22,3 +22,7 @@ CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_32=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
 CONFIG_LV_FONT_DEFAULT_MONTSERRAT_20=y
+
+# Build for speed. LVGL draws in software; the default -Og makes every redraw several times
+# slower, which costs battery and makes the screen lag.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

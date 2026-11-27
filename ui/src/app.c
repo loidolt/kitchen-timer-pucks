@@ -22,6 +22,8 @@ static int64_t s_next_chime_ms;
 static int s_brightness = -1;
 static bool s_display_on = true;
 static bool s_power_off_sent;
+static bool s_critical;            // battery below the critical level right now
+static uint32_t s_critical_since;  // lv tick (monotonic) when that began
 
 #define SETTINGS_KEY "settings"
 #define SETTINGS_VERSION 1
@@ -116,7 +118,13 @@ static void run_alarm_sound(int64_t now)
     const alarm_step_t step = alarm_step(kt_alarm_level(kt_timer_overdue_ms(&s_timer, now)));
     if (step.period_ms == 0 || now < s_next_chime_ms) return;
     play_chime(step.volume, step.repeats);
-    s_next_chime_ms = now + step.period_ms;
+    // Never restart before the pattern has been struck in full (its last note may still
+    // ring): at the top level that makes the chime continuous instead of cut short.
+    const kt_chime_t *c = kt_chime(hal_puck_config()->chime);
+    int pattern_ms = 0;
+    for (size_t i = 0; i < c->count; i++) pattern_ms += c->notes[i].dur_ms;
+    pattern_ms *= step.repeats;
+    s_next_chime_ms = now + (step.period_ms > pattern_ms ? step.period_ms : pattern_ms);
 }
 
 // ---- Core plumbing ----------------------------------------------------------------
@@ -164,26 +172,37 @@ typedef struct {
     bool on;
     int brightness;
     bool dock_face;
+    bool wake_only;
 } screen_t;
 
 static screen_t screen_policy(int64_t now, bool vbus)
 {
     const int64_t quiet = now - s_last_interaction_ms;
     switch (s_timer.state) {
-    case KT_STATE_ALARMING: return (screen_t){true, 100, false};
-    case KT_STATE_RUNNING:
-    case KT_STATE_PAUSED: return (screen_t){true, quiet < APP_RUN_DIM_AFTER_MS ? 100 : 70, false};
+    case KT_STATE_ALARMING: return (screen_t){true, 100, false, false};
+    case KT_STATE_RUNNING: return (screen_t){true, quiet < APP_RUN_DIM_AFTER_MS ? 100 : 70, false, false};
+    case KT_STATE_PAUSED:
+        // A forgotten pause must not hold the screen on until the battery is flat. The
+        // paused time is in flash, so the screen, and later the puck, can switch off.
+        if (quiet >= APP_PAUSED_OFF_AFTER_MS) return (screen_t){false, 0, false, false};
+        return (screen_t){true, quiet < APP_RUN_DIM_AFTER_MS ? 100 : 70, false, false};
     default: break;
     }
-    if (active_peer()) return (screen_t){true, 60, false};  // show which puck is done
+    if (s_settings_open) return (screen_t){true, 100, false, false};  // closes itself after 30 s
+    screen_t sc;
     if (vbus) {
-        if (quiet < APP_DOCK_FACE_AFTER_MS) return (screen_t){true, 100, false};
-        if (quiet < APP_DOCK_OFF_AFTER_MS) return (screen_t){true, 12, true};
-        return (screen_t){false, 0, true};
+        if (quiet < APP_DOCK_FACE_AFTER_MS) sc = (screen_t){true, 100, false, false};
+        else if (quiet < APP_DOCK_OFF_AFTER_MS) sc = (screen_t){true, 12, true, false};
+        else sc = (screen_t){false, 0, true, false};
+    } else {
+        if (quiet < APP_IDLE_DIM_AFTER_MS) sc = (screen_t){true, 100, false, false};
+        else if (quiet < APP_IDLE_OFF_AFTER_MS) sc = (screen_t){true, 35, false, false};
+        else sc = (screen_t){false, 0, false, false};
     }
-    if (quiet < APP_IDLE_DIM_AFTER_MS) return (screen_t){true, 100, false};
-    if (quiet < APP_IDLE_OFF_AFTER_MS) return (screen_t){true, 35, false};
-    return (screen_t){false, 0, false};
+    // Another puck is done: light up to show which one. Nobody asked this puck for
+    // anything, so it still counts as asleep: the first touch or press only wakes it.
+    if (active_peer() && (!sc.on || sc.dock_face)) return (screen_t){true, 60, false, true};
+    return sc;
 }
 
 static void apply_screen(const screen_t *sc)
@@ -229,6 +248,7 @@ static void build_view(int64_t now)
     apply_screen(&sc);
     s_view.screen_off = !sc.on;
     s_view.dock_face = sc.dock_face && is_ready_state(s_timer.state);
+    s_view.wake_only = sc.wake_only;
 
     // Burn-in: drift everything a little each minute, more on the long-lived dock face.
     // Never while someone is touching it, never during the alarm.
@@ -249,7 +269,7 @@ static void settings_save(void);
 
 static void handle_input(const hal_input_t *in, int64_t now)
 {
-    const bool asleep = !s_display_on || s_view.dock_face;
+    const bool asleep = !s_display_on || s_view.dock_face || s_view.wake_only;
     if (s_settings_open) {
         // Any button closes settings; nothing else happens.
         if (in->type == HAL_IN_PWR_SHORT || in->type == HAL_IN_PWR_LONG || in->type == HAL_IN_BOOT_SHORT ||
@@ -286,7 +306,7 @@ static void handle_input(const hal_input_t *in, int64_t now)
         if (in->type == HAL_IN_BOOT_SHORT &&
             (s_timer.state == KT_STATE_RUNNING || s_timer.state == KT_STATE_PAUSED || s_timer.state == KT_STATE_ALARMING)) {
             handle(KT_EV_ADD_TIME, 60, now);  // secondary button: +1 min
-        } else if (s_timer.state == KT_STATE_IDLE) {
+        } else if (s_timer.state == KT_STATE_IDLE || s_timer.state == KT_STATE_DISMISSED) {
             handle(KT_EV_START, app_ready_s(), now);  // the ready screen shows a time: start it
         } else {
             handle(KT_EV_BUTTON, 0, now);
@@ -301,13 +321,22 @@ static void handle_input(const hal_input_t *in, int64_t now)
             else if (s_timer.state == KT_STATE_RUNNING) handle(KT_EV_PAUSE, 0, now);
         }
         break;
-    case HAL_IN_TIME_JUMP:
-        // Clock corrected (SNTP): shift stored end times so remaining time stays put.
-        kt_timer_time_jump(&s_timer, (int64_t)in->arg * 1000);
-        s_last_interaction_ms += (int64_t)in->arg * 1000;
-        s_next_chime_ms += (int64_t)in->arg * 1000;
+    case HAL_IN_TIME_JUMP: {
+        // Clock corrected (SNTP): shift every stored wall-clock time so remaining time and
+        // all timeouts stay put. tick_cb() re-reads the clock after this event.
+        const int64_t d = (int64_t)in->arg * 1000;
+        kt_timer_time_jump(&s_timer, d);
+        s_last_interaction_ms += d;
+        s_next_chime_ms += d;
+        s_next_announce_ms += d;
+        for (int id = 1; id <= 4; id++) {
+            s_peer[id].first_ms += d;
+            s_peer[id].last_ms += d;
+            s_peer[id].next_chime_ms += d;
+        }
         save(hal_now_ms());  // the clock has already been stepped
         break;
+    }
     default: break;
     }
     switch (in->type) {
@@ -329,8 +358,12 @@ static void tick_cb(lv_timer_t *t)
     int64_t now = hal_now_ms();
 
     hal_input_t in;
-    while (hal_input_poll(&in)) handle_input(&in, now);
-    now = hal_now_ms();  // a clock correction may have just been applied
+    while (hal_input_poll(&in)) {
+        handle_input(&in, now);
+        // The clock was stepped as this event was delivered and the stored times have
+        // just been shifted: everything after it in the queue must see the new clock.
+        if (in.type == HAL_IN_TIME_JUMP) now = hal_now_ms();
+    }
     handle(KT_EV_TICK, 0, now);
 
     if (s_timer.state == KT_STATE_RUNNING && now - s_last_save_ms >= RUNNING_SAVE_EVERY_MS) save(now);
@@ -354,10 +387,22 @@ static void tick_cb(lv_timer_t *t)
 
     // Idle off the dock for a long time, or the battery is nearly empty and nothing is
     // running: switch the whole puck off. A PWR press or the dock brings it back; the RTC
-    // keeps time meanwhile. A running timer is never cut off.
-    const bool critical = s_view.power.battery_mv > 0 && s_view.power.battery_mv < APP_CRITICAL_BATTERY_MV;
-    if (is_ready_state(s_timer.state) && !s_view.power.vbus && !s_power_off_sent &&
-        (now - s_last_interaction_ms >= APP_POWER_OFF_AFTER_MS || critical)) {
+    // keeps time meanwhile. A running or alarming timer is never cut off. A paused one may
+    // be: its remaining time is saved and comes back paused.
+    // "Nearly empty" has to hold for a few seconds: one low reading under load (a chime,
+    // a radio burst) is not it. Then the screen says so for a moment before going dark.
+    const bool may_power_off = (is_ready_state(s_timer.state) || s_timer.state == KT_STATE_PAUSED) && !s_view.power.vbus;
+    const bool low_now = s_view.power.battery_mv > 0 && s_view.power.battery_mv < APP_CRITICAL_BATTERY_MV;
+    if (low_now && may_power_off) {
+        if (!s_critical) s_critical_since = lv_tick_get();
+        s_critical = true;
+    } else {
+        s_critical = false;
+    }
+    const uint32_t low_for = s_critical ? lv_tick_get() - s_critical_since : 0;
+    s_view.battery_empty = low_for >= APP_CRITICAL_HOLD_MS;
+    if (may_power_off && !s_power_off_sent &&
+        (now - s_last_interaction_ms >= APP_POWER_OFF_AFTER_MS || low_for >= APP_CRITICAL_HOLD_MS + APP_CRITICAL_NOTICE_MS)) {
         s_power_off_sent = true;
         hal_power_off();
     }
@@ -466,6 +511,7 @@ void app_init(void)
     if (s_timer.state == KT_STATE_ALARMING) s_next_chime_ms = s_next_announce_ms = now;
     s_last_save_ms = now;
     s_settings_open = false;
+    s_critical = false;
     memset(s_peer, 0, sizeof s_peer);
     settings_load();
     interacted(now);

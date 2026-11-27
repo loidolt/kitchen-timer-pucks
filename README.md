@@ -13,7 +13,7 @@ Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) on a magnetic charging dock.
 | Phase | State |
 |-------|-------|
 | 0 Bring-up | Firmware builds. **Waiting for hardware test** (checklist below) |
-| 1 Timer core | Done: state machine, time math, persistence, button gestures. 27 host tests pass |
+| 1 Timer core | Done: state machine, time math, persistence, button gestures. 31 host tests pass |
 | 2 UI | Direction B "Big Type" built and passing the simulator smoke test. Ported: `firmware/app` builds. **Waiting for hardware test** |
 | 3 Power | Light sleep, SNTP while docked, provisioning, low-battery off, battery log, opt-in rotation. Builds; simulator-tested. **Waiting for hardware test** |
 | 4 Polish | Bell chimes per puck, settings screen, alarm sync over ESP-NOW, flip dwell. Builds; simulator-tested. **Waiting for hardware test** |
@@ -70,7 +70,7 @@ Every new terminal that builds firmware needs:
 cmake -S tests -B build/tests -G Ninja && cmake --build build/tests && ./build/tests/test_core
 ```
 
-Runs with AddressSanitizer and UBSan. Expected last line: `350 checks, 0 failures`.
+Runs with AddressSanitizer and UBSan. Expected last line: `395 checks, 0 failures`.
 
 ## Simulator (no board needed)
 
@@ -123,6 +123,13 @@ bring-up needs the real board.
 cd firmware/app && idf.py build
 ```
 
+`sdkconfig` is generated from `firmware/sdkconfig.common` and is not in git. After pulling a
+change to the defaults, delete it so it is rebuilt (same for `firmware/bringup`):
+
+```bash
+rm -f firmware/app/sdkconfig firmware/bringup/sdkconfig
+```
+
 ```bash
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
@@ -154,9 +161,13 @@ BOOT, flash again. After flashing in download mode, tap PWR or replug USB to run
 
 ## Safety notes
 
-- Charge current is **100 mA** (0.5C for the 200 mAh cell). The Power page shows the value
-  read back from the PMIC. It must say `100 mA, 4200 mV` in white. If it is red, unplug and
-  tell me.
+- Charge current is **100 mA** (0.5C for the 200 mAh cell). The firmware writes the charge
+  registers itself and reads each one back at every boot; if one does not stick it switches
+  charging off and logs `CHARGER NOT CONFIGURED` (the bring-up Info page then shows the PMIC
+  as failed). The Power page shows the value read back from the PMIC. It must say
+  `100 mA, 4200 mV` in white. If it is red, unplug and tell me.
+- XPowersLib's own charge setters are not used: the vendored copy's
+  `setChargerTerminationCurr()` overwrites the charge current (firmware/components/VENDORED.md).
 - **Never flash Waveshare's `90_axp2101_pmu` example onto a puck.** It sets 400 mA (2C).
 - Holding PWR for 10 s is a hardware power-off (AXP2101), kept as an emergency off.
 
@@ -241,13 +252,25 @@ No hardware needed. Covered by the host tests.
 - [ ] Chip `10` then START: runs. After 4 s, taps do nothing; swipe up from the bottom edge
       unlocks (PAUSE, +1 MIN, +5 MIN appear).
 - [ ] PWR: pause / resume / (on ready) start. Hold PWR 1.5 s: cancels.
-- [ ] Unplug USB and battery mid-run, reconnect after 30 s: the timer comes back running
-      with the right time left (needs the RTC set: Phase 0 RTC page).
+- [ ] Mid-run, hold PWR for 10 s (hardware power-off), wait 30 s, tap PWR: the timer comes
+      back running with the right time left (needs the RTC set: Phase 0 RTC page), and the
+      press that switched it on does not pause or cancel it.
+- [ ] Unplug the battery mid-run, reconnect after 30 s: the timer comes back **paused** with
+      about the time it had (the RTC loses power with the battery, so the clock is unknown).
+- [ ] Switch the puck on from "off" with a long-ish PWR press (hold until the screen lights):
+      it shows the ready screen and does not start a timer.
+- [ ] 20 quick PWR taps on the ready screen after leaving it alone for a minute: every tap
+      counts (start / pause / resume ...).
 - [ ] Let it run out: the screen turns amber and blinks; chimes get louder over 90 s.
-      +5 MIN snoozes, DISMISS or PWR stops it.
+      +5 MIN snoozes, DISMISS or PWR stops it. Is the first, gentle chime audible from
+      across the kitchen? After DISMISS no further chime plays.
+- [ ] Leave an alarm alone: after 1 h it gives up, the screen goes dark and, off the dock,
+      the puck switches itself off.
+- [ ] Pause a timer and leave it: screen off after 10 min; PWR wakes it, still paused.
 - [ ] Wet fingers on the locked running screen: no changes.
 - [ ] Leave it idle off the dock: dims at 30 s, off at 2 min. The first PWR press only wakes
-      it.
+      it. Picking it up wakes it too. Note whether a touch wakes it (it may not).
+- [ ] After 40 s untouched on the running screen, the unlock swipe still works first time.
 - [ ] On the dock: dim face with the number and charge after 10 s.
 - [ ] Note any lag in the drum or the countdown.
 

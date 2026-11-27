@@ -23,7 +23,7 @@ uint32_t sim_lv_tick(void);  // for lv_tick_set_cb
 
 // Named controls, shared by the keyboard and the headless script:
 // pwr pwr_long boot boot_long dock undock dock_toggle motion face_down face_up flip
-// rotate jump reset faster slower realtime battery_low battery_ok
+// rotate jump jump_back jump_first reset faster slower realtime battery_low battery_ok
 // peer_alarmN peer_stopN peer_toggle (another puck's alarm, N = 1..4)
 bool sim_control(const char *name);
 

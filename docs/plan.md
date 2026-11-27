@@ -10,7 +10,7 @@ Status: Phases 0–4 coded, built and simulator-tested; everything waiting for h
 | Wake | **No bodge wire.** Poll the TCA9554 over I2C from light sleep. Long idle off the dock → AXP2101 power-off | Expander INT isn't routed. See "Power model" |
 | Battery | 200 mAh, **charge at 100 mA** (0.5C), 4.2 V termination, battery-temp sensing off (no NTC on board) | User confirmed cell capacity |
 | Clock | Wi-Fi + SNTP while docked. POSIX TZ string in NVS (DST automatic). PCF85063 keeps time across resets and power-off | User choice |
-| Max timer | 24 h. Under 1 h shows `MM:SS`, 1 h and over shows `H:MM` with a small seconds ring | User choice |
+| Max timer | 24 h. Under 1 h shows `M:SS`, 1 h and over shows `H:MM`, minutes rounded up (no seconds ring: dropped with the Big Type design) | User choice |
 | Toolchain | ESP-IDF **v5.5.x**, LVGL **9.x** (same pinned version in firmware and simulator), C11. C++ only inside the AXP2101 adapter (XPowersLib) | Waveshare examples and BSP target IDF 5.5 |
 | Board support | Use `waveshare/esp32_s3_touch_amoled_1_8` BSP for I2C, display and touch init. Our own HAL sits on top | Proven init sequence and the CST820 X-gap quirk come for free |
 | Orientation | 0° / 180° from the IMU for the MVP (portrait, 368×448). 90°/270° is a stretch goal | Non-square panel: landscape needs a second layout |
@@ -40,14 +40,16 @@ ESP32 only over I2C. Touch INT (GPIO21) and BOOT (GPIO0) are direct GPIOs.
 
 | State | Screen | CPU | Input polling | Exit |
 |-------|--------|-----|---------------|------|
-| Running / paused / alarming | on, dark UI, dims after no motion, pixel shift | auto light sleep, ~1 Hz redraw | expander + IMU at ~20 Hz | — (never powers off) |
-| Idle, docked | off, or dim idle face | auto light sleep | ~5 Hz (VBUS loss, PWR) | lift off dock → set screen |
-| Idle, undocked, recent | on → dim 30 s → off 2 min | auto light sleep | ~5 Hz, IMU motion → wake | pickup / touch / PWR |
+| Running / alarming | on, dark UI, dims 30 s after the last touch, pixel shift | awake at 40 MHz (240 MHz while interacting or alarming) | expander 20 Hz, IMU 10 Hz | never powers off; an alarm left alone gives up after 1 h |
+| Paused | as running, off after 10 min | light sleep once the screen is off | 20 Hz, 10 Hz when idle | touch / PWR; off the dock the puck goes off at 45 min and comes back paused |
+| Idle, docked | dim idle face, off after 5 min | awake (power is free, radio listens) | 10 Hz | lift off dock → set screen |
+| Idle, undocked, recent | on → dim 30 s → off 2 min | awake while the screen is on, then light sleep | 10 Hz, IMU motion → wake | pickup / PWR (touch may not wake a dark screen) |
 | Idle, undocked, > 45 min | — | **AXP2101 off** (µA) | none | PWR press, or dock (VBUS power-on: **verify**) |
 
-Budget check: dark AMOLED ~15–30 mA + ESP32 light sleep with polling and 1 Hz redraw
-~5–8 mA gives roughly 35 mA, so about 5 h from 200 mAh. The 3 h target fits, to be
-measured in Phase 3.
+Budget check: dark AMOLED ~15–30 mA + ESP32 awake at 40 MHz ~15–25 mA gives roughly
+30–55 mA, so 3.5–6.5 h from 200 mAh. The 3 h target fits, to be measured in Phase 3.
+docs/power.md has the full table and the reason there is no light sleep while the screen
+is on.
 
 The AXP2101 long-press power-off will be lengthened or disabled where the register allows.
 Firmware handles PWR long-press itself (**verify** in Phase 0).
@@ -56,12 +58,15 @@ Firmware handles PWR long-press itself (**verify** in Phase 0).
 
 - The timer stores **absolute end time** (UTC epoch, from system time), never a countdown.
 - Paused timers store remaining seconds.
-- State is written to NVS on start, pause, resume, +time and dismiss only (about 5 writes
-  per cook, so no flash wear concern).
+- State is written to NVS on every state change (start, pause, resume, +time, alarm,
+  dismiss) and once a minute while running, to keep the "clock lost" fallback fresh. Off
+  the dock the battery log adds one write every 5 min. A 24 h run is about 1,500 small
+  writes: decades of wear on the 24 KB NVS partition.
 - Boot: system time comes from the PCF85063, then the NVS state is restored. If the end
   time has passed, the puck goes straight to **alarming** and shows "done 3 min ago".
-- SNTP corrects the RTC when docked. A time jump applies to running timers' "ready at" only,
-  never to remaining time (that comes from the monotonic clock while awake).
+- SNTP corrects the RTC when docked. The wall clock is the timers' only clock, so the step
+  is applied on the UI thread together with a shift of every stored time (end time, alarm
+  start, timeouts): remaining time does not change, only "ready at" does.
 
 ## Repo layout
 
@@ -71,7 +76,8 @@ kitchen-timer-pucks/
 ├── docs/
 │   ├── hardware.md        cited pin map
 │   ├── plan.md            this file
-│   └── ux/                mockups (HTML/SVG) and chosen direction
+│   ├── ui.md              chosen UI direction, screens, screen policy
+│   └── power.md           power states, time sync, provisioning, battery measurement
 ├── core/                  pure C, no ESP-IDF or LVGL: timer state machine, time math,
 │                          duration formatting, settings model
 ├── hal/include/hal.h      HAL interface: buttons, touch lock, clock, battery/VBUS,
@@ -82,10 +88,11 @@ kitchen-timer-pucks/
 │   ├── bringup/           Phase 0 ESP-IDF project: one test screen per peripheral
 │   └── components/
 │       ├── board/         HAL implementation: expander poller, pmic, imu, rtc, audio, power
-│       └── XPowersLib/    git submodule (AXP2101)
+│       ├── esp32_s3_touch_amoled_1_8/  Waveshare BSP, vendored + small patch
+│       └── XPowersLib/    vendored copy (AXP2101), see VENDORED.md
 ├── sim/                   SDL2 desktop simulator + fake HAL (keys for PWR/BOOT/dock/
 │                          flip, time acceleration)
-├── tests/                 host unit tests for core (CMake + Unity)
+├── tests/                 host unit tests for core (CMake, own minimal harness)
 └── tools/                 provision.py (NVS per puck), font generation, battery log
 ```
 

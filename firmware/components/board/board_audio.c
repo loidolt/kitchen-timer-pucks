@@ -16,6 +16,11 @@ static const char *TAG = "audio";
 #define SAMPLE_RATE 16000
 #define CHUNK 256
 #define MAX_NOTES 32
+// The codec's output level stays fixed and the synth scales the samples, exactly as the
+// simulator does. esp_codec_dev's own volume is linear in dB (0 = -50 dB, 100 = 0 dB), so
+// passing the app's 0..100 through it made "35" about 25 dB quieter than in the simulator.
+// Lower this if the speaker distorts at full scale (README "Snd" checklist).
+#define CODEC_OUT_VOL 100
 
 static esp_codec_dev_handle_t s_spk;
 static TaskHandle_t s_task;
@@ -29,11 +34,11 @@ static volatile bool s_busy;
 
 // Render the pattern with the shared bell synth (core/src/chime.c) in small chunks, so
 // a new play() or stop() cuts in within ~16 ms.
-static void play_pattern(const board_note_t *notes, size_t count, uint32_t gen)
+static void play_pattern(const board_note_t *notes, size_t count, int volume, uint32_t gen)
 {
     static kt_synth_t synth;
     static int16_t buf[CHUNK];
-    kt_synth_start(&synth, notes, count, SAMPLE_RATE, 100);  // loudness: codec volume
+    kt_synth_start(&synth, notes, count, SAMPLE_RATE, volume);
     size_t got;
     while (s_generation == gen && (got = kt_synth_render(&synth, buf, CHUNK)) > 0) {
         esp_codec_dev_write(s_spk, buf, (int)(got * sizeof(int16_t)));
@@ -65,8 +70,8 @@ static void audio_task(void *arg)
             .sample_rate = SAMPLE_RATE,
         };
         if (esp_codec_dev_open(s_spk, &fs) == ESP_CODEC_DEV_OK) {
-            esp_codec_dev_set_out_vol(s_spk, volume);
-            play_pattern(notes, count, gen);
+            esp_codec_dev_set_out_vol(s_spk, CODEC_OUT_VOL);
+            play_pattern(notes, count, volume, gen);
             esp_codec_dev_close(s_spk);
         } else {
             ESP_LOGE(TAG, "codec open failed");
@@ -104,7 +109,14 @@ void board_audio_play(const board_note_t *notes, size_t count, int volume)
 
 void board_audio_stop(void)
 {
+    if (!s_task) return;
+    // Also drop the queued pattern: if the audio task has not picked it up yet (it may be
+    // closing the codec after the previous chime), bumping the generation alone would let
+    // it start, and play in full, after the stop.
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_count = 0;
     s_generation++;
+    xSemaphoreGive(s_lock);
 }
 
 bool board_audio_busy(void)

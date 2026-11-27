@@ -5,19 +5,30 @@
 | State | Screen | CPU | Polling | Leaves it |
 |-------|--------|-----|---------|-----------|
 | On the dock | per screen policy (docs/ui.md) | awake, no light sleep (power is free; USB console works); radio on to hear other pucks (setting OTHER PUCKS) | buttons 20 Hz / 10 Hz idle | lifting it |
-| Interacting / alarm | on | awake, 240 MHz | 20 Hz | 30 s without touch or press |
-| Timer running, nobody touching | on, 70 % | **light sleep** between 1 Hz redraws, 40–240 MHz | 20 Hz | timer ends, touch, press |
-| Idle off the dock | 100 %, 35 % at 30 s, off at 2 min | light sleep, controller at 4 Hz when the screen is off | 10 Hz, IMU 10 Hz | pickup (motion), touch, PWR, docking |
+| Interacting / alarm | on | awake, 240 MHz | 20 Hz | 30 s without touch or press; an alarm left alone gives up after 1 h |
+| Timer running, nobody touching | on, 70 % | awake at 40 MHz (no light sleep while the screen is on, see below) | 20 Hz | timer ends, touch, press |
+| Paused, nobody touching | 70 %, off at 10 min | as running; light sleep once the screen is off | 20 Hz, 10 Hz idle | touch, PWR, pickup; off the dock the puck switches off at 45 min |
+| Idle off the dock | 100 %, 35 % at 30 s, off at 2 min | awake at 40 MHz while the screen is on, then **light sleep**, controller at 4 Hz | 10 Hz, IMU 4 Hz | pickup (motion), PWR, docking; touch may not wake it |
 | Off (AXP2101) | off | off; only the PMIC and RTC run | none | PWR press; docking (**verify**) |
 
-Goes fully off: idle off the dock for 45 min, or idle off the dock with the battery below
-3350 mV. A running, paused or alarming timer is never powered off. While running on a low
-battery the header says LOW BATTERY instead of "ready".
+Goes fully off: idle or paused off the dock for 45 min, or idle or paused off the dock with
+the battery below 3350 mV for 5 s (the screen then says BATTERY EMPTY for 3 s first). A running or alarming timer is never powered off. A paused one
+is saved and comes back paused. While running on a low battery the header says LOW BATTERY
+instead of "ready".
 
 Light-sleep locks (`firmware/app/main/hal_esp32.c`, `pm_update()`): no light sleep while
-docked, while interacting, or during a time sync. Max CPU clock only while interacting.
-Drivers hold their own locks during SPI/I2C transfers. The I2S channels are switched off
-between chimes (vendored BSP patch).
+docked, while interacting, during a time sync, or **while the screen is on**. Max CPU clock
+only while interacting. Drivers hold their own locks during SPI/I2C transfers. The I2S
+channels are switched off between chimes (vendored BSP patch).
+
+Why not while the screen is on: touch arrives as an edge interrupt on GPIO21, which a
+sleeping chip does not see, and waking on the pin replaces that interrupt with a level one
+and comes too late for the pulse anyway. Keeping the CPU awake (at 40 MHz) costs a few mA
+next to the display and keeps touch reliable. With the screen off, PWR and picking the puck
+up wake it; a touch may not.
+
+LVGL's tick comes from `esp_timer_get_time()` (`board_display_start()`), not from the LVGL
+port's 5 ms periodic timer, which would wake the chip 200 times a second.
 
 ## Timekeeping
 
@@ -53,12 +64,13 @@ apply. The Wi-Fi password is stored unencrypted on the puck.
 | Part | Running, screen 70 % | Idle, screen off |
 |------|----------------------|------------------|
 | AMOLED, mostly black, digits + tide | 15–30 mA | ~0 (panel asleep) |
-| ESP32-S3, light sleep between frames | 5–10 mA | 1–3 mA |
+| ESP32-S3: awake at 40 MHz (running), light sleep (screen off) | 15–25 mA | 1–3 mA |
 | IMU (low-power accel), touch, PMIC, RTC | ~1 mA | ~1 mA |
-| **Total** | **~25–40 mA** | **~2–4 mA** |
+| **Total** | **~30–55 mA** | **~2–4 mA** |
 
-200 mAh at 25–40 mA is 5–8 h of running, so the 3 h target has margin. Idle and screen
-off, about 2–4 days before the 45-minute power-off kicks in anyway.
+200 mAh at 30–55 mA is 3.5–6.5 h of running, so the 3 h target still fits, with less margin
+than before. Idle and screen off, about 2–4 days before the 45-minute power-off kicks in
+anyway.
 
 ## Measuring battery life
 
@@ -69,7 +81,8 @@ dock, and prints the last session when docked.
 
 1. Charge on the dock until the dock face shows `full`.
 2. Lift it, set **3:00** (three quick flicks up, then fine-tune slowly) and start it. Put it down somewhere and don't touch it.
-3. When the alarm has rung, or the next morning, dismiss it and put the puck back on the
+3. When the alarm has rung, or the next morning (the puck may have switched itself off;
+   pressing PWR is fine, the log carries on), put the puck back on the
    dock with USB connected to the Mac, then run `idf.py -p PORT monitor` and save the
    output (or open the monitor first and then dock it).
 4. Run the parser on the saved output:
@@ -94,8 +107,9 @@ cable with one wire opened. With USB **unplugged**, note the current:
 
 ## To verify on hardware
 
-- Light sleep actually happens when undocked (B.2 and B.4 should be far below B.1). If
-  B.4 stays above ~10 mA, something holds a PM lock: tell me and I'll add a lock dump.
+- Light sleep actually happens when undocked with the screen off (B.4 should be far below
+  B.1; B.2 only drops by the brightness). If B.4 stays above ~10 mA, something holds a PM
+  lock or keeps waking the chip: tell me and I'll add a lock dump.
 - Sound still works after the I2S power patch (Snd page, and the alarm).
 - Docking a powered-off puck turns it on. If not, only PWR wakes it from "off". That's
   acceptable, but the dock face then never appears after a power-off.

@@ -4,9 +4,9 @@
 // not wired to the ESP32 (docs/hardware.md), so we poll it: one I2C read per cycle.
 // BOOT (GPIO0) is a direct GPIO and is sampled in the same loop for uniform debouncing.
 //
-// PWR presses come from polling EXIO4. As a backup for taps shorter than one poll
-// interval, the AXP2101's own short-press IRQ is turned into a PWR_SHORT when polling
-// did not see one around the same time.
+// PWR presses come from polling EXIO4. As a backup for taps too short to pass the
+// debounce (seen by one poll or none), the AXP2101's own short-press IRQ is turned into
+// a PWR_SHORT when polling did not report a press around the same time.
 
 #include <string.h>
 
@@ -40,19 +40,46 @@ static void input_task(void *arg)
     kt_button_t pwr, boot;
     kt_button_init(&pwr, DEBOUNCE_MS, BOARD_PWR_LONG_MS);
     kt_button_init(&boot, DEBOUNCE_MS, BOARD_BOOT_LONG_MS);
-    int64_t last_pwr_seen_ms = -100000;  // last poll that saw PWR down (raw or debounced)
+    // Last poll at which the debounced PWR state was down. A raw sample alone does not
+    // count: a tap seen by a single poll never passes the debounce, so the PMIC's
+    // short-press IRQ has to stand in for it. Starts at "now" so the IRQ from the press
+    // that powered the puck on is not turned into an event.
+    int64_t last_pwr_seen_ms = esp_timer_get_time() / 1000;
     int64_t pmic_short_pending_ms = -1;
+    bool pwr_armed = false;  // false until PWR is seen released once after boot
     uint32_t polls = 0, errors = 0;
-    uint8_t exio = 0;
+    // Idle levels (PWR up, both active-low interrupt lines high) until the first good read.
+    const uint8_t exio_idle = (1u << BOARD_EXIO_AXP_IRQ) | (1u << BOARD_EXIO_RTC_INT);
+    uint8_t exio = exio_idle;
+    int read_fails = 0;
 
     for (;;) {
         const int64_t now = esp_timer_get_time() / 1000;
         polls++;
 
-        if (board_exio_read(&exio) != ESP_OK) errors++;
-        const bool pwr_down = exio & (1u << BOARD_EXIO_PWR_KEY);
+        // A failed read keeps the last sample, so one bus glitch in the middle of a hold
+        // does not look like a release (which would turn "cancel" into "pause"). If the
+        // bus stays down, fall back to idle levels: a stale "pressed" must never grow
+        // into a long press.
+        uint8_t fresh = 0;
+        if (board_exio_read(&fresh) == ESP_OK) {
+            exio = fresh;
+            read_fails = 0;
+        } else {
+            errors++;
+            if (++read_fails >= 3) exio = exio_idle;
+        }
+        bool pwr_down = exio & (1u << BOARD_EXIO_PWR_KEY);
         const bool axp_irq = !(exio & (1u << BOARD_EXIO_AXP_IRQ));
         const bool boot_down = gpio_get_level(BOARD_BOOT_GPIO) == 0;
+
+        // The press that switched the puck on is still held when we get here. It must not
+        // start a timer (short) or cancel a restored one (long): ignore it until released.
+        if (!pwr_armed) {
+            if (pwr_down) last_pwr_seen_ms = now;
+            else pwr_armed = true;
+            pwr_down = false;
+        }
 
         switch (kt_button_update(&pwr, pwr_down, now)) {
         case KT_BTN_SHORT:
@@ -62,7 +89,7 @@ static void input_task(void *arg)
         case KT_BTN_LONG: emit(BOARD_EV_PWR_LONG); break;
         default: break;
         }
-        if (pwr_down || kt_button_is_down(&pwr)) {
+        if (kt_button_is_down(&pwr)) {
             last_pwr_seen_ms = now;
             pmic_short_pending_ms = -1;
         }

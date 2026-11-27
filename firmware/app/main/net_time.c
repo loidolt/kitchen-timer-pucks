@@ -74,7 +74,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Wi-Fi up, asking NTP");
         esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-        if (!s_sntp_on && esp_netif_sntp_init(&cfg) == ESP_OK) s_sntp_on = true;
+        // Only for a sync in progress: an address that arrives after stop_sync() must not
+        // leave the client running with Wi-Fi off.
+        if (s_state == NT_RUNNING && !s_sntp_on && esp_netif_sntp_init(&cfg) == ESP_OK) s_sntp_on = true;
     }
 }
 
@@ -88,6 +90,10 @@ static void start_sync(void)
         esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, on_wifi, NULL);
         esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
         s_handlers = true;
+    }
+    if (s_sntp_on) {  // left over from a sync that was stopped as its address arrived
+        esp_netif_sntp_deinit();
+        s_sntp_on = false;
     }
     wifi_config_t wc = {0};
     memcpy(wc.sta.ssid, s_ssid, strlen(s_ssid));

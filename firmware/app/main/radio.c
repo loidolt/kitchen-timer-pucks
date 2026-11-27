@@ -25,6 +25,11 @@ static bool stack_up(void)
     return true;
 }
 
+bool radio_prepare(void)
+{
+    return stack_up();
+}
+
 bool radio_acquire(radio_user_t user)
 {
     if (!stack_up()) {

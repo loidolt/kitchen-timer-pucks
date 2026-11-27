@@ -6,6 +6,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_touch.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/task.h"
 
 static const char *TAG = "board";
@@ -67,10 +68,33 @@ const board_init_report_t *board_init_report(void)
     return &s_report;
 }
 
+static uint32_t lv_tick_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
 lv_display_t *board_display_start(void)
 {
-    lv_display_t *disp = bsp_display_start();
+    // Same settings as bsp_display_start(), except for the LVGL tick. The port drives it
+    // from a 5 ms periodic esp_timer, and every esp_timer alarm wakes the chip from light
+    // sleep: 200 wake-ups a second with nothing to do. LVGL reads the time from esp_timer
+    // directly instead (it keeps counting through light sleep) and the port's timer is
+    // slowed to once a second, where it is harmless.
+    bsp_display_cfg_t cfg = {
+        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
+        .buffer_size = BSP_LCD_DRAW_BUFF_SIZE,
+        .double_buffer = BSP_LCD_DRAW_BUFF_DOUBLE,
+        .flags = {
+            .buff_dma = false,
+            .buff_spiram = true,
+        },
+    };
+    cfg.lvgl_port_cfg.timer_period_ms = 1000;
+    lv_display_t *disp = bsp_display_start_with_config(&cfg);
     if (disp) {
+        bsp_display_lock(0);
+        lv_tick_set_cb(lv_tick_ms);
+        bsp_display_unlock();
         s_report.audio = board_audio_init();
     }
     return disp;
