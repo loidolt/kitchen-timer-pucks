@@ -1,0 +1,59 @@
+# Simulator
+
+No board needed. Install the host tools first: [Setup](getting-started.md#setup).
+
+Runs the real timer core, app controller and LVGL screen on your computer. The hardware is
+faked behind `hal.h`: keyboard for buttons, a virtual clock you can speed up, file-based
+"flash", and speaker output through SDL.
+
+```bash
+cmake -S sim -B build/sim -G Ninja && cmake --build build/sim
+```
+
+```bash
+./build/sim/puck_sim --puck 1
+```
+
+## Keys
+
+| Key | Does |
+|-----|------|
+| Mouse | finger |
+| Space / L | PWR short / long |
+| B / N | BOOT short (+1 min, or repeat last) / long |
+| D | dock / undock |
+| M / F / R | motion / flip face-down / rotate 180° |
+| J | clock correction +60 s (SNTP) |
+| P | puck 2's alarm on / off (alarm sync) |
+| N on the ready screen | settings |
+| X | reset (brownout): restores from saved state |
+| `]` `[` `0` | time 4x faster / slower / real time |
+
+The window title shows state, speed, dock, battery and screen brightness. `--puck 2..4`
+switches the accent colour and chime. `--fresh` clears saved state.
+
+## Headless mode
+
+Headless mode runs scripts and saves screenshots (used for UI checks and mockups):
+
+```bash
+./build/sim/puck_sim --headless --fresh --script sim/scripts/smoke.txt
+```
+
+The same smoke script as a test (CI runs it):
+
+```bash
+ctest --test-dir build/sim
+```
+
+The screenshots on this site are made this way, by `tools/docs_shots.sh`.
+
+## Fonts
+
+After changing sizes or glyphs in `tools/gen_fonts.sh`, run it (needs Node and Python 3) and rebuild.
+It also makes the digits equal-width (`tools/font_tabular.py`).
+
+## Not simulated
+
+The hardware itself (display driver, PMIC, IO expander, IMU). [Phase 0 bring-up](hardware-test.md#phase-0-bring-up-app-firmwarebringup)
+needs the real board.

@@ -1,7 +1,7 @@
 # Hardware reference: Waveshare ESP32-S3-Touch-AMOLED-1.8 (SKU 29957)
 
 Every pin below cites its source. Where sources disagree or say nothing, it is marked
-**VERIFY** and gets an item in the Phase 0 hardware checklist.
+**VERIFY** and gets an item in the [Phase 0 hardware checklist](hardware-test.md#phase-0-bring-up-app-firmwarebringup).
 
 ## Sources
 
@@ -89,7 +89,7 @@ the ESP32 from deep sleep as the board ships.
   `PWRON` to power the board on, and a long hold powers it off. The off-time is set in AXP2101
   registers, and [DOCS] says 6 s. Firmware sets it to 10 s (`board_pmic.cpp`,
   `setPowerKeyPressOffTime`) and treats 1.5 s as its own long press. **VERIFY** on the
-  board that the hold really takes 10 s (README, Phase 0 "Keys").
+  board that the hold really takes 10 s ([checklist, Phase 0 "Keys"](hardware-test.md#keys)).
 - **BOOT** (Key1): GPIO0, low = pressed, direct GPIO, can wake from any sleep.
 
 ## I2C bus devices (GPIO14 SCL / GPIO15 SDA)

@@ -1,6 +1,10 @@
 # Host builds (tests, simulator)
 /build/
 
+# Docs site output and simulator screenshots (tools/docs_shots.sh)
+/site/
+docs/img/sim/
+
 # ESP-IDF project outputs (dependencies.lock is committed on purpose)
 firmware/*/build/
 firmware/*/managed_components/

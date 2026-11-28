@@ -4,7 +4,7 @@
 
 | State | Screen | CPU | Polling | Leaves it |
 |-------|--------|-----|---------|-----------|
-| On the dock | per screen policy (docs/ui.md) | awake, no light sleep (power is free; USB console works); radio on to hear other pucks (setting HEAR OTHER PUCKS) | buttons 20 Hz / 10 Hz idle | lifting it |
+| On the dock | per [screen policy](ui.md#screen-policy-appc) | awake, no light sleep (power is free; USB console works); radio on to hear other pucks (setting HEAR OTHER PUCKS) | buttons 20 Hz / 10 Hz idle | lifting it |
 | Interacting / alarm | on | awake, 240 MHz | 20 Hz | 30 s without touch or press; an alarm left alone gives up after 1 h |
 | Timer running, nobody touching | on, 70 % | awake at 40 MHz (no light sleep while the screen is on, see below) | 20 Hz | timer ends, touch, press |
 | Paused, nobody touching | 70 %, off at 10 min | as running; light sleep once the screen is off | 20 Hz, 10 Hz idle | touch, PWR, pickup; off the dock the puck switches off at 45 min |

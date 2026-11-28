@@ -7,6 +7,37 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 
 ## Screens
 
+<div class="shots" markdown>
+<figure markdown>
+![Ready screen](img/sim/ready.png)
+<figcaption>Ready</figcaption>
+</figure>
+<figure markdown>
+![Running, locked](img/sim/running_locked.png)
+<figcaption>Running, locked</figcaption>
+</figure>
+<figure markdown>
+![Running, unlocked: PAUSE, +1 MIN, +5 MIN](img/sim/running_unlocked.png)
+<figcaption>Running, unlocked</figcaption>
+</figure>
+<figure markdown>
+![Paused](img/sim/paused.png)
+<figcaption>Paused</figcaption>
+</figure>
+<figure markdown>
+![Alarm](img/sim/alarm.png)
+<figcaption>Alarm</figcaption>
+</figure>
+<figure markdown>
+![Dock face](img/sim/dock.png)
+<figcaption>Dock face</figcaption>
+</figure>
+<figure markdown>
+![Settings](img/sim/settings.png)
+<figcaption>Settings</figcaption>
+</figure>
+</div>
+
 | Screen | When | Touch | PWR |
 |--------|------|-------|-----|
 | Ready | idle, setting, just dismissed | swipe the digits up/down (up = more), chips 1/3/5/10/15/30 set the time, START runs it | start the time shown (also during the 5 s "DONE" after a dismiss) |
@@ -131,6 +162,25 @@ The tide (the tinted fill that sinks as time runs out) stays below the 50 px hea
 The dock face shows the puck number in the puck's colour at 60 %, on a 12 % screen.
 
 ### Colours
+
+<div class="shots" markdown>
+<figure markdown>
+![Puck 1 ready screen](img/sim/puck1.png)
+<figcaption>Puck 1</figcaption>
+</figure>
+<figure markdown>
+![Puck 2 ready screen](img/sim/puck2.png)
+<figcaption>Puck 2</figcaption>
+</figure>
+<figure markdown>
+![Puck 3 ready screen](img/sim/puck3.png)
+<figcaption>Puck 3</figcaption>
+</figure>
+<figure markdown>
+![Puck 4 ready screen](img/sim/puck4.png)
+<figcaption>Puck 4</figcaption>
+</figure>
+</div>
 
 Text: `FFFFFF` the time and button labels, `B0B0B0` secondary (status line, paused time,
 quiet buttons), `8A8A8A` hints and small print, `6A6A6A` the drum's neighbouring values.

@@ -1,13 +1,13 @@
 # Design: kitchen timer pucks
 
 Status: Phases 0–4 coded, built and simulator-tested; hardware testing in progress (see the
-checklist in the README).
+[test checklist](hardware-test.md)).
 
 ## Decisions so far
 
 | Topic | Decision | Why |
 |-------|----------|-----|
-| Board | V2 (CO5300 + CST820). Keep the BSP's runtime touch probe | docs/hardware.md "Board revision" |
+| Board | V2 (CO5300 + CST820). Keep the BSP's runtime touch probe | [Hardware reference, "Board revision"](hardware.md#board-revision) |
 | Wake | **No bodge wire.** Poll the TCA9554 over I2C from light sleep. Long idle off the dock → AXP2101 power-off | Expander INT isn't routed. See "Power model" |
 | Battery | 200 mAh, **charge at 100 mA** (0.5C), 4.2 V termination, battery-temp sensing off (no NTC on board) | 0.5C is a conservative rate for a small LiPo with no temperature sensing |
 | Clock | Wi-Fi + SNTP while docked. POSIX TZ string in NVS (DST automatic). PCF85063 keeps time across resets and power-off | No manual clock setting on the device |
@@ -17,15 +17,15 @@ checklist in the README).
 | Orientation | 0° / 180° from the IMU (portrait, 368×448). 90°/270° is a stretch goal | Non-square panel: landscape needs a second layout |
 | Per-puck config | One firmware image. Per-puck NVS partition (id, accent colour, chime, Wi-Fi, TZ) generated and flashed by `tools/provision.py` | No per-puck builds. Secrets stay out of git |
 | Sounds | Synthesized at runtime (bell/FM tones), no audio files. Per-puck note pattern. Escalate volume and tempo | Small, easy to tune |
-| BSP | Vendored v2.0.3 with a small patch exposing panel/touch handles | Needed for real panel sleep (SLPIN). firmware/components/VENDORED.md |
+| BSP | Vendored v2.0.3 with a small patch exposing panel/touch handles | Needed for real panel sleep (SLPIN). [VENDORED.md](https://github.com/loidolt/kitchen-timer-pucks/blob/main/firmware/components/VENDORED.md) |
 | IMU / RTC drivers | Own minimal register drivers, not SensorLib or the Waveshare components | Only a few registers needed. The libraries' interrupt features can't be used here (INT on the expander) |
 | PMIC driver | XPowersLib, Waveshare's copy | Charge setup is safety-critical; use the tested library |
 | PWR long-press | Firmware: 1.5 s = cancel/dismiss. AXP2101: 10 s = hardware power-off, kept as an emergency off | State is in NVS, so a hard off loses nothing |
 | PWR tap reliability | Poll EXIO4 at 20 Hz. The AXP2101's own short-press IRQ fills in taps shorter than a poll | No interrupt line available |
 | Motion | Software detection from polled accelerometer samples (QMI8658 low-power 21 Hz). Gyro off | IMU INT1 is on the expander |
-| UI | Direction B "Big Type" (picked from 3 mockups). docs/ui.md | Readable at a distance, large touch targets |
+| UI | Direction B "Big Type" (picked from 3 mockups). [UI](ui.md) | Readable at a distance, large touch targets |
 | Ready screen | Shows the last time; PWR starts it. That is "repeat last" | One press for the most common case |
-| Light sleep | esp_pm auto light sleep + tickless idle. Blocked while docked, interacting or syncing. BSP patched to switch idle I2S off | docs/power.md |
+| Light sleep | esp_pm auto light sleep + tickless idle. Blocked while docked, interacting or syncing. BSP patched to switch idle I2S off | [Power and time](power.md) |
 | Time sync | Wi-Fi + SNTP only while docked, every 6 h; clock step applied on the UI thread together with the timers' end-time shift | No false alarms or jumps from a correction |
 | Provisioning | tools/provision.py writes only the `puck` NVS partition from tools/pucks.csv (gitignored) | Re-provisioning keeps timer state and firmware |
 | Auto-rotation | 180° by mirroring panel + touch, opt-in (`auto_rotate`) until verified | Axis sign and panel offset unknown without hardware |
@@ -49,7 +49,7 @@ ESP32 only over I2C. Touch INT (GPIO21) and BOOT (GPIO0) are direct GPIOs.
 
 Budget check: dark AMOLED ~15–30 mA + ESP32 awake at 40 MHz ~15–25 mA gives roughly
 30–55 mA, so 3.5–6.5 h from 200 mAh. The 3 h target fits, to be measured in Phase 3.
-docs/power.md has the full table and the reason there is no light sleep while the screen
+[Power and time](power.md#power-states) has the full table and the reason there is no light sleep while the screen
 is on.
 
 The AXP2101 long-press power-off will be lengthened or disabled where the register allows.
@@ -73,9 +73,13 @@ Firmware handles PWR long-press itself (**verify** in Phase 0).
 
 ```
 kitchen-timer-pucks/
-├── README.md              build/flash steps + "test on hardware" checklist
+├── README.md              short intro, links to the docs site
+├── mkdocs.yml             docs site (this site), built from docs/
 ├── docs/
+│   ├── index.md, getting-started.md, simulator.md
 │   ├── hardware.md        cited pin map
+│   ├── hardware-test.md   "test on hardware" checklist
+│   ├── safety.md          battery and charging
 │   ├── plan.md            this file (design decisions)
 │   ├── ui.md              chosen UI direction, screens, screen policy
 │   └── power.md           power states, time sync, provisioning, battery measurement
@@ -94,5 +98,6 @@ kitchen-timer-pucks/
 ├── sim/                   SDL2 desktop simulator + fake HAL (keys for PWR/BOOT/dock/
 │                          flip, time acceleration)
 ├── tests/                 host unit tests for core (CMake, own minimal harness)
-└── tools/                 provision.py (NVS per puck), font generation, battery log
+└── tools/                 provision.py (NVS per puck), font generation, battery log,
+                           docs_shots.sh (screenshots for this site)
 ```

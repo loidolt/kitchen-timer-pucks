@@ -1,0 +1,76 @@
+name: Docs
+
+# Builds the MkDocs site (mkdocs.yml, docs/) with screenshots from the simulator and
+# publishes it to GitHub Pages: https://loidolt.github.io/kitchen-timer-pucks/
+# Pull requests only build (links, anchors and images are checked by --strict).
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - docs/**
+      - mkdocs.yml
+      - requirements-docs.txt
+      - tools/docs_shots.sh
+      - .github/workflows/docs.yml
+      # the screenshots are rendered from this code
+      - sim/**
+      - ui/**
+      - core/**
+      - hal/**
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install simulator dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build libsdl2-dev
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-docs.txt
+
+      - name: Install MkDocs
+        run: pip install -r requirements-docs.txt
+
+      - name: Render screenshots with the simulator
+        run: tools/docs_shots.sh
+
+      - name: Build site
+        run: mkdocs build --strict
+
+      - name: Upload site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

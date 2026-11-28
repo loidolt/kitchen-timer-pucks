@@ -1,6 +1,7 @@
 # End-to-end flow through the Big Type screen (ui/src/ui_bigtype.c).
 # Run: build/sim/puck_sim --headless --fresh --script sim/scripts/smoke.txt
 # Touch coordinates are screen pixels on the 368x448 layout.
+# The docs site uses these screenshots by name (tools/docs_shots.sh): keep the names.
 wait 200
 expect idle
 shot ready.bmp
@@ -40,6 +41,7 @@ shot running_locked.bmp
 tap 184 318
 expect running
 drag 184 425 184 320 300
+shot running_unlocked.bmp
 tap 184 318
 expect paused
 shot paused.bmp

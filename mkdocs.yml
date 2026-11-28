@@ -1,0 +1,73 @@
+site_name: Kitchen timer pucks
+site_description: Open-source firmware for ESP32-S3 AMOLED kitchen timers ("pucks").
+site_url: https://loidolt.github.io/kitchen-timer-pucks/
+repo_url: https://github.com/loidolt/kitchen-timer-pucks
+repo_name: loidolt/kitchen-timer-pucks
+edit_uri: edit/main/docs/
+copyright: MIT licensed. Vendored components keep their own licenses.
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Simulator: simulator.md
+  - Hardware:
+      - Reference: hardware.md
+      - Test checklist: hardware-test.md
+      - Safety: safety.md
+  - Design:
+      - Decisions: plan.md
+      - UI: ui.md
+      - Power and time: power.md
+
+theme:
+  name: material
+  font: false # system fonts: no requests to Google Fonts
+  icon:
+    logo: material/timer-outline
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      accent: amber
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      accent: amber
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.footer
+    - navigation.top
+    - toc.follow
+    - content.code.copy
+    - content.action.edit
+    - search.highlight
+
+extra_css:
+  - css/extra.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tasklist:
+      custom_checkbox: true
+      clickable_checkbox: true
+
+# With `mkdocs build --strict` (CI), any of these fails the build.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
