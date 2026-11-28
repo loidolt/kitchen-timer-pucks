@@ -17,12 +17,20 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 <figcaption>Running, locked</figcaption>
 </figure>
 <figure markdown>
-![Running, unlocked: PAUSE, +1 MIN, +5 MIN](img/sim/running_unlocked.png)
+![Running, unlocked: PAUSE, +1 MIN, +5 MIN, MORE](img/sim/running_unlocked.png)
 <figcaption>Running, unlocked</figcaption>
+</figure>
+<figure markdown>
+![Add-time picker](img/sim/picker.png)
+<figcaption>MORE: add-time picker</figcaption>
 </figure>
 <figure markdown>
 ![Paused](img/sim/paused.png)
 <figcaption>Paused</figcaption>
+</figure>
+<figure markdown>
+![Alarm rising in](img/sim/alarm_rise.png)
+<figcaption>Alarm, rising in</figcaption>
 </figure>
 <figure markdown>
 ![Alarm](img/sim/alarm.png)
@@ -40,18 +48,45 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 
 | Screen | When | Touch | PWR |
 |--------|------|-------|-----|
-| Ready | idle, setting, just dismissed | swipe the digits up/down (up = more), chips 1/3/5/10/15/30 set the time, START runs it | start the time shown (also during the 5 s "DONE" after a dismiss) |
+| Ready | idle, setting, just dismissed | swipe the digits up/down (up = more): the column follows the finger and glides back onto the value when it lifts. Chips 1/3/5/10/15/30 set the time (the new time rolls in; an outline in the puck's colour marks the chip that matches and slides between them), START runs it. Chips and START dip under the finger | start the time shown (also during the 5 s "DONE" after a dismiss) |
 | Running, locked | timer running: at once after any start, and 8 s after the last touch | everything ignored except a swipe up from the bottom edge. Any touch lights the "swipe up to unlock" hint for 1.5 s | pause |
-| Running, unlocked | after the unlock swipe | PAUSE, +1 MIN, +5 MIN | pause |
-| Paused | paused | RESUME; HOLD TO CANCEL (long press) | resume |
-| Alarm | done | +1 MIN, +5 MIN, DISMISS (bottom third). Touch is ignored for the first 0.4 s | dismiss |
-| Dock face | idle on the dock for 10 s | any touch wakes | wakes only |
+| Running, unlocked | after the unlock swipe | PAUSE, +1 MIN, +5 MIN, MORE (picker) | pause |
+| Paused | paused | RESUME; HOLD TO CANCEL (1 s: the puck colour fills the button, turning the words black; let go early to keep the pause). The tide's line stays where the time stopped, grey, breathing slowly; the header counts the pause from the press (PAUSED 0:07, PAUSED 12:40, PAUSED 1h05); under the time, "resume now, ready at 6:42" moves later as the pause goes on (needs the clock) | resume |
+| Alarm | done | +1 MIN, +5 MIN, MORE (picker: snooze for any time), DISMISS (bottom third). Touch is ignored for the first 0.4 s | dismiss |
+| Add-time picker | MORE on either screen above | flick or drag the wheel of minutes (1 to 120); it coasts and settles on a row, with a click per row. Tap a row to jump to it. ADD adds the amount in the band (over the alarm: snoozes that long); CANCEL adds nothing. Opens on the last amount added (10 min at first). Closes by itself after 10 s untouched, or when the timer changes state. Over the alarm the chime stops while it is open, and comes back on CANCEL, when it closes by itself, or 15 s after the last touch at most | pause / dismiss (closes it) |
+| Dock face | idle on the dock for 10 s (the ready screen fades down as the number fades up, 0.6 s) | any touch wakes (a quick fade back) | wakes only |
 | Off | idle 2 min off the dock, 5 min on it; paused 10 min | may wake (not guaranteed: the CPU sleeps) | wakes only |
 
 | Settings | BOOT long press on the ready screen | tap a row to toggle / cycle; DONE | closes |
 
 PWR long press (1.5 s) cancels a run or dismisses an alarm; on the ready screen it clears
 "rang at". BOOT short: +1 min while running/paused/alarming, otherwise starts the ready time.
+
+Pausing and resuming (by touch or PWR) animate for 0.3 s: the digits glide to their new
+place and colour, the tide changes tint, PAUSE turns into RESUME in place, and the new
+buttons fade and rise in. A quick pause-resume reverses from mid-way.
+
+Starting a run (START or PWR on the ready screen), the tide's line rises from the bottom
+to its starting height in 0.55 s, under the time, while the chips, START and the
+neighbouring values fade away; the unlock hint comes in once START has gone.
+
+When the time runs out with the screen in view (or the alarm switches it on), the tide's
+line comes back: it rises from the bottom to the top in 0.7 s, fast at first and slowing
+as it arrives, filling the screen with the puck's colour behind a lighter edge. The digits
+turn from white to black exactly where the line has passed. Back from the picker, or
+after a reset mid-alarm, the alarm screen is simply there. Touch still counts from 0.4 s,
+mid-rise.
+
+Leaving the alarm uses the same line, in 0.5 s. DISMISS drops it from the top to the
+bottom: the ready screen appears above it, the digits black while still under the colour,
+and taps are ignored until it has gone (a second tap on DISMISS would otherwise land on
+START). A snooze drops it only to where the new run's tide begins, under the header, as
+the colour thins into the tide's tint.
+
+The same idea runs through HOLD TO CANCEL: the fill has a lighter leading edge and the
+words turn black where it has reached.
+
+Every other change of screen is instant.
 
 ### Ready screen layout (368 x 448 px, 12.7 px per mm)
 
@@ -64,15 +99,19 @@ PWR long press (1.5 s) cancels a run or dismisses an alarm; on the ready screen 
 | Chips | 292 | 6 x 51 x 58 px (4.0 x 4.6 mm), 6 px apart | set the time, never start it |
 | START | 360 | 336 x 78 px (26.5 x 6.1 mm) | |
 
-START and the chips fire only if the finger lifts on them: a swipe that slides off does
+Every button dips under the finger (in by 3 px, its fill darker or lighter, an outlined one
+faintly tinted) and fires only if the finger lifts on it: a swipe that slides off does
 nothing (so the unlock swipe, done on the wrong screen, cannot start a timer).
 
 ### How times are written
 
 Under an hour `M:SS` ("9:15", "59:59"). An hour or more `HhMM` ("1h00", "12h30"), minutes
 rounded up. The "h" is what keeps one hour ("1h00") and one minute ("1:00") apart. The
-digits are equal-width (`tools/font_tabular.py`), so the time does not shift sideways as
-it counts. The alarm counts up with a minus sign ("−2:15" = done 2 min 15 s ago), to at
+digits are equal-width and unkerned in every font (`tools/font_tabular.py`), so the time,
+and numbers in text ("ready at 5:40", the picker's "new time"), do not shift sideways as
+they count. When the time gains or loses a character (10:00 to 9:59, 59:59 to 1h00), its
+right end stays put at the change and it glides back to centre over 0.4 s; the switch to
+the smaller hours face glides down too. The alarm counts up with a minus sign ("−2:15" = done 2 min 15 s ago), to at
 most −59:59.
 
 ### Sounds besides the alarm
@@ -153,13 +192,18 @@ the timers to work.
 | Battery nearly empty (under 3350 mV for 5 s, idle or paused, off the dock) | header says EMPTY: PUT ON DOCK for 3 s, then the puck switches off |
 | Battery under 15 %, off the dock | header says LOW BATTERY (ready and running) |
 
+Brightness goes up at once (a touch, the alarm) and comes down over about half a second.
+
 Burn-in: the whole screen drifts by up to 2 px each minute (6 px on the dock face), never
 during the alarm or while someone is using it. The widest time ("−58:59") leaves about
 13 px to each edge.
 
 The tide (the tinted fill that sinks as time runs out) stays below the 50 px header.
 
-The dock face shows the puck number in the puck's colour at 60 %, on a 12 % screen.
+The dock face shows the puck number in the puck's colour at 60 %, on a 12 % screen. The
+number is also the charge gauge: a faint tide fills from the bottom with the tide's thin
+line on top, at the number's foot when empty and at its top when full, and the part of
+the number under the line is in full colour. It only repaints when the level changes.
 
 ### Colours
 
@@ -205,7 +249,9 @@ coloured dock face, and the wording of the status line and settings.
   the wrong chip can't start a timer.
 - New screen: "Running, unlocked" (PAUSE, +1 MIN, +5 MIN).
 - Hours are written "1h10", not "1:10".
-- The alarm blinks between the full colour and a darker shade twice a second, not on/off.
+- The alarm swells smoothly between the full colour and a darker shade, once a second (eased,
+  no hard edge), not on/off.
 - A faint click sounds for each drum detent.
-- The drum accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to
+- The drum steps half-way to the next detent (so the column, which follows the finger, is
+  never more than half a step off its value) and accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to
   4x. 5 min to 3 h takes about three flicks.

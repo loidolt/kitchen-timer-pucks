@@ -25,6 +25,8 @@ static bool s_display_on = true;
 static bool s_power_off_sent;
 static bool s_critical;            // battery below the critical level right now
 static uint32_t s_critical_since;  // lv tick (monotonic) when that began
+static bool s_hushed;              // the add-time picker is open over the alarm: no chime
+static uint32_t s_hush_since;      // lv tick of the last picker touch while hushed
 
 #define SETTINGS_KEY "settings"
 #define SETTINGS_VERSION 1
@@ -148,6 +150,13 @@ static int active_peer(void)
 static void run_alarm_sound(int64_t now)
 {
     if (s_timer.state != KT_STATE_ALARMING) return;
+    // Quiet while someone picks a snooze time, but never for long: a picker left open
+    // must not silence the alarm.
+    if (s_hushed && lv_tick_get() - s_hush_since < APP_ALARM_HUSH_MS) return;
+    if (s_hushed) {
+        s_hushed = false;
+        s_next_chime_ms = now;
+    }
     const alarm_step_t step = alarm_step(kt_alarm_level(kt_timer_overdue_ms(&s_timer, now)));
     if (step.period_ms == 0 || now < s_next_chime_ms) return;
     play_chime(step.volume, step.repeats);
@@ -178,6 +187,7 @@ static void apply_result(unsigned r, int64_t now)
         s_next_announce_ms = now;
     }
     if (r & KT_R_ALARM_STOP) {
+        s_hushed = false;
         hal_audio_stop();
         hal_peer_announce(false);
     }
@@ -247,9 +257,18 @@ static void apply_screen(const screen_t *sc)
         hal_display_set_on(sc->on);
         s_display_on = sc->on;
     }
+    // Brighter at once (a touch, the alarm, a wake); dimmer gently, a step per tick, so
+    // the dock face or the running dim settles in over about half a second instead of
+    // the screen dropping in one frame.
     if (sc->on && sc->brightness != s_brightness) {
-        hal_display_set_brightness(sc->brightness);
-        s_brightness = sc->brightness;
+        int b = sc->brightness;
+        if (s_brightness >= 0 && b < s_brightness) {
+            const int step = (s_brightness - b) / 3;
+            b = s_brightness - (step < 2 ? 2 : step);
+            if (b < sc->brightness) b = sc->brightness;
+        }
+        hal_display_set_brightness(b);
+        s_brightness = b;
     }
 }
 
@@ -265,6 +284,10 @@ static void build_view(int64_t now)
     s_view.overdue_s = (int32_t)(kt_timer_overdue_ms(&s_timer, now) / 1000);
     s_view.ready_valid = s_timer.state == KT_STATE_RUNNING && hal_time_valid();
     if (s_view.ready_valid) hal_local_hm(s_timer.end_ms, &s_view.ready_hour, &s_view.ready_min);
+    const bool paused = s_timer.state == KT_STATE_PAUSED;
+    s_view.paused_s = paused ? (int32_t)((now - s_timer.state_since_ms) / 1000) : 0;
+    s_view.resume_valid = paused && hal_time_valid();
+    if (s_view.resume_valid) hal_local_hm(now + s_timer.remaining_ms, &s_view.resume_hour, &s_view.resume_min);
     s_view.puck = hal_puck_config();
     s_view.clock_24h = s_set.clock_24h;
     s_view.settings_open = s_settings_open;
@@ -553,6 +576,7 @@ void app_init(void)
     s_last_save_ms = now;
     s_settings_open = false;
     s_critical = false;
+    s_hushed = false;
     memset(s_peer, 0, sizeof s_peer);
     settings_load();
     interacted(now);
@@ -592,6 +616,23 @@ void app_wake(void)
     const int64_t now = hal_now_ms();
     interacted(now);
     refresh(now);
+}
+
+void app_picker_touch(void)
+{
+    const int64_t now = hal_now_ms();
+    interacted(now);
+    if (s_timer.state != KT_STATE_ALARMING) return;
+    if (!s_hushed) hal_audio_stop();
+    s_hushed = true;
+    s_hush_since = lv_tick_get();
+}
+
+void app_picker_done(void)
+{
+    if (!s_hushed) return;
+    s_hushed = false;
+    s_next_chime_ms = hal_now_ms();  // still ringing: straight back to it
 }
 
 void app_start_ready(void)

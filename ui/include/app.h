@@ -31,6 +31,7 @@ extern "C" {
 #define APP_CRITICAL_NOTICE_MS 3000   // then "EMPTY: PUT ON DOCK" shows this long before the puck goes off
 
 #define APP_SETTINGS_CLOSE_AFTER_MS (30 * 1000)
+#define APP_ALARM_HUSH_MS (15 * 1000)  // picker open over the alarm: quiet at most this long after the last touch
 #define APP_PAUSED_REMIND_EVERY_MS (60 * 1000)  // paused: a soft double note, while the screen is on
 #define APP_PEER_EXPIRE_MS (15 * 1000)       // no refresh from a peer: assume it stopped
 #define APP_PEER_CHIME_EVERY_MS (8 * 1000)
@@ -67,6 +68,9 @@ typedef struct {
     int32_t last_s;
     bool ready_valid;         // false: hide "ready at"
     int ready_hour, ready_min;
+    int32_t paused_s;         // PAUSED: for how long (since the pause, or since a restart)
+    bool resume_valid;        // PAUSED, clock set: when it would be ready if resumed now
+    int resume_hour, resume_min;
     int32_t overdue_s;        // ALARMING: seconds since zero
     bool clock_24h;
     bool dock_face;           // idle on the dock: show the dim face
@@ -97,6 +101,11 @@ void app_send(kt_event_type_t type, int32_t arg);
 void app_wake(void);
 // Start the time shown on the ready screen.
 void app_start_ready(void);
+// The add-time picker is open and being touched: counts as interaction. Over a ringing
+// alarm it also silences the chime, for APP_ALARM_HUSH_MS after the last call.
+void app_picker_touch(void);
+// The picker closed without adding time: a hushed alarm rings again at once.
+void app_picker_done(void);
 
 // Settings screen.
 void app_settings_open(void);
