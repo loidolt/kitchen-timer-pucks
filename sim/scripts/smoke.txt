@@ -25,13 +25,14 @@ key pwr_long
 expect idle
 
 # Touch: drum swipe opens the setter, a chip sets 10 min, START runs it. A tap that
-# registers twice on START must not reach +1 MIN / +5 MIN: the screen locks at once.
+# registers twice on START must not reach +1 MIN / +5 MIN / MORE: the screen locks at once.
 drag 184 250 184 160 400
 expect setting
 tap 212 321
 tap 184 399
 tap 184 399
-tap 270 399
+tap 183 399
+tap 297 399
 expect running
 expect_remaining 598 600
 wait 61000
@@ -44,6 +45,7 @@ drag 184 425 184 320 300
 shot running_unlocked.bmp
 tap 184 318
 expect paused
+wait 400
 shot paused.bmp
 tap 184 322
 expect running
@@ -58,7 +60,7 @@ wait 540000
 expect alarming
 wait 3000
 shot alarm.bmp
-tap 270 257
+tap 183 257
 expect running
 
 # Alarm again; the big pad dismisses; back to ready after 5 s
@@ -262,3 +264,145 @@ drag 184 280 184 60 600
 drag 184 280 184 60 600
 value
 shot hours.bmp
+
+# HOLD TO CANCEL: the puck's colour fills the button over 1 s; letting go early or sliding
+# off drains it and the pause stays; a full second cancels
+tap 184 399
+expect running
+drag 184 425 184 320 300
+tap 184 318
+expect paused
+hold 184 402 500
+expect paused
+drag 184 402 184 250 1500
+expect paused
+press 184 402
+wait 500
+shot hold_cancel.bmp
+release
+expect paused
+hold 184 402 1100
+expect idle
+
+# MORE opens the add-time picker (opens on 10 min); a flick turns it, ADD adds what is
+# under the band; CANCEL adds nothing
+key pwr_long
+expect idle
+tap 212 321
+tap 184 399
+drag 184 425 184 320 300
+tap 297 396
+shot picker.bmp
+tap 270 399
+expect running
+expect_remaining 1198 1200
+# The unlock swipe out of habit on a screen that is already unlocked: it starts on
+# +5 MIN, slides off, and must add nothing
+drag 183 425 183 320 300
+expect_remaining 1197 1200
+# (the screen is still unlocked after ADD or CANCEL)
+tap 297 396
+drag 184 300 184 250 150
+wait 600
+tap 100 399
+expect running
+expect_remaining 1195 1199
+# ...it remembers the last amount added: ADD at once is another 10 min
+tap 297 396
+tap 270 399
+expect_remaining 1794 1799
+# Left alone it closes after 10 s without adding
+tap 297 396
+wait 10500
+expect running
+expect_remaining 1783 1789
+key pwr_long
+expect idle
+
+# Over the alarm, MORE snoozes for the picked amount; the alarm stays quiet while the
+# picker is open, rings again on CANCEL or when the picker is left alone
+tap 41 321
+tap 184 399
+wait 61000
+expect alarming
+wait 500
+tap 297 257
+expect alarming
+shot picker_snooze.bmp
+tap 100 399
+expect alarming
+tap 297 257
+wait 10500
+expect alarming
+tap 297 257
+tap 270 399
+expect running
+expect_remaining 596 600
+key pwr_long
+expect idle
+
+# Pause and resume glide (digits, tide, buttons) for 0.3 s; a pause and resume in quick
+# succession reverses from mid-way and ends on the running screen as usual
+key pwr
+expect running
+wait 100
+key pwr
+expect paused
+wait 100
+key pwr
+expect running
+wait 500
+shot resumed.bmp
+key pwr_long
+expect idle
+
+# Time's up with the screen in view: the tide's line rises to the top (0.7 s), then the
+# alarm is as before; DISMISS works from 0.4 s, mid-rise
+tap 41 321
+tap 184 399
+wait 60250
+expect alarming
+shot alarm_rise.bmp
+wait 1000
+expect alarming
+tap 184 369
+expect dismissed
+
+# Leaving the alarm: DISMISS drops the line off the bottom over the ready screen (0.5 s).
+# A second tap meanwhile, where START now is, is eaten; afterwards START works again.
+wait 600
+tap 41 321
+tap 184 399
+wait 61500
+expect alarming
+tap 184 369
+expect dismissed
+wait 100
+shot alarm_dismiss.bmp
+tap 184 399
+expect dismissed
+wait 500
+tap 184 399
+expect running
+# Snooze: the colour sinks into the new run's tide (0.5 s)
+wait 61500
+expect alarming
+tap 69 257
+expect running
+wait 150
+shot alarm_snooze.bmp
+expect_remaining 58 60
+key pwr_long
+expect idle
+
+# Every button lets go when the finger slides off: it does not fire (PAUSE, DISMISS)
+tap 212 321
+tap 184 399
+drag 184 425 184 320 300
+press 184 318
+wait 150
+move 184 150 100
+release
+expect running
+key pwr_long
+expect idle

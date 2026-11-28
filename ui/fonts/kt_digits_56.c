@@ -694,8 +694,8 @@ static const uint8_t kern_pair_glyph_ids[] =
  * 4.4 format which needs to scaled with `kern_scale`*/
 static const int8_t kern_pair_values[] =
 {
-    -12, 3, -19, -22, -46, -47, -12, -15,
-    -4, -20, -20
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0
 };
 
 /*Collect the kern pair's data in one place*/

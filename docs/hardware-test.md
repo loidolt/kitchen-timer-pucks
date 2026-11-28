@@ -96,11 +96,18 @@ No hardware needed. Covered by the host tests.
 
 - [ ] Boots to the ready screen: amber `1`, `5:00`, chips, START. Text crisp, nothing cut off
       at the edges.
-- [ ] Swipe the digits up: the time grows one step per ~1 cm, with a faint click. Swipe down:
+- [ ] Swipe the digits up: the time grows one step per ~1 cm, with a faint click, and the
+      column of times follows the finger smoothly. Swipe down:
       it shrinks. Does the direction feel natural?
-- [ ] Chip `10` then START: runs, with two rising notes. Taps do nothing at once (the hint
-      lights up); swipe up from the bottom edge unlocks (PAUSE, +1 MIN, +5 MIN appear).
+- [ ] Chip `10` then START: the outline slides to `10`, START dips under the finger, the tide
+      rises in. Runs, with two rising notes. Taps do nothing at once (the hint
+      lights up); swipe up from the bottom edge unlocks (PAUSE, +1 MIN, +5 MIN, MORE appear).
 - [ ] PWR: pause / resume / (on ready) start. Hold PWR 1.5 s: cancels.
+      Paused for 2 min: the grey line breathes, the header counts up (PAUSED 2:00), and "resume
+      now, ready at" shows a time 2 min later than before the pause. Do pause and resume
+      glide smoothly (digits, tint, buttons), with no stutter or flicker?
+- [ ] MORE: flick the wheel of minutes. Does it follow the finger, coast and settle smoothly
+      (no stutter), with a click per row? ADD adds the amount in the band.
 - [ ] Mid-run, hold PWR for 10 s (hardware power-off), wait 30 s, tap PWR: the timer comes
       back running with the right time left (needs the RTC set: Phase 0 RTC page), and the
       press that switched it on does not pause or cancel it.
@@ -110,8 +117,11 @@ No hardware needed. Covered by the host tests.
       it shows the ready screen and does not start a timer.
 - [ ] 20 quick PWR taps on the ready screen after leaving it alone for a minute: every tap
       counts (start / pause / resume ...).
-- [ ] Let it run out: the screen turns amber and blinks; chimes get louder over 90 s.
-      +5 MIN snoozes, DISMISS or PWR stops it. Is the first, gentle chime audible from
+- [ ] Let it run out: a line rises from the bottom and fills the screen (smooth, no tearing?), then the
+      screen is amber and swells darker and back; chimes get louder over 90 s.
+      +5 MIN snoozes, DISMISS or PWR stops it. DISMISS: the line drops away to the ready screen; +5 MIN: the colour sinks into the tide.
+      MORE stops the chime while the picker is open;
+      CANCEL brings it straight back. Is the first, gentle chime audible from
       across the kitchen? After DISMISS no further chime plays.
 - [ ] Leave an alarm alone: after 1 h it gives up, the screen goes dark and, off the dock,
       the puck switches itself off. Switched on again (or picked up before that), the ready
@@ -129,6 +139,8 @@ No hardware needed. Covered by the host tests.
 
 From the [UX review](ui.md#ux-review).
 
+- [ ] Docking: the ready screen fades into the dock face and the screen dims smoothly (no
+      step). The line across the number sits at the battery level; the part below it is brighter.
 - [ ] Dock face at 12 %: is the number readable from 2 m in daylight, and not a glow in a
       dark kitchen at night? Note a better level if not.
 - [ ] Running screen (70 %) under the brightest light in the kitchen, from 3 m and from 45°
@@ -148,7 +160,7 @@ From the [UX review](ui.md#ux-review).
 - [ ] Alarm, first 20 s, with the extractor fan on, from the next room: heard or not?
       Repeat at SOFT and LOUD.
 - [ ] Two pucks alarming together: can you tell which chime is which with your eyes closed?
-- [ ] Alarm blink from 3 m: noticeable in the corner of the eye? Unpleasant up close?
+- [ ] Alarm swell from 3 m: noticeable in the corner of the eye? Unpleasant up close?
 - [ ] As the alarm appears, tap where DISMISS is straight away: nothing for the first
       moment, then it dismisses. Does the delay feel like a missed tap?
 - [ ] The four colours side by side on the real panel. If you can, ask someone who is

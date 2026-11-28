@@ -51,7 +51,8 @@ The screenshots on this site are made this way, by `tools/docs_shots.sh`.
 ## Fonts
 
 After changing sizes or glyphs in `tools/gen_fonts.sh`, run it (needs Node and Python 3) and rebuild.
-It also makes the digits equal-width (`tools/font_tabular.py`).
+It also makes the digits equal-width and takes them out of the kerning, in every font
+(`tools/font_tabular.py`), so numbers don't shift as they change.
 
 ## Not simulated
 

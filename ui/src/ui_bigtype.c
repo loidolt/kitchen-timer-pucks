@@ -30,6 +30,38 @@ LV_FONT_DECLARE(kt_text_22);
 #define HINT_LIT_MS 1500       // a touch on the locked screen lights the unlock hint
 #define ALARM_GUARD_MS 400     // the alarm ignores touch at first: a finger may be on its way
 #define HEADER_H 50            // puck number and status line; the tide stays below it
+#define HOLD_CANCEL_MS 1000    // HOLD TO CANCEL: the fill takes this long to cross the button
+#define HOLD_RETURN_MS 200     // let go early: the fill drains back in at most this long
+#define HOLD_W (W - 32)        // the cancel button's width, which the fill grows to
+#define TRANS_MS 300           // pause <-> run: the digits and the tide glide this long
+#define TRANS_FADE_MS 220      // ...and the buttons that appear fade and rise in this long
+#define TRANS_FADE_DELAY_MS 60 // ...starting a moment later, so the eye follows the time first
+#define TRANS_RISE_PX 10
+#define SWELL_MS 500           // alarm: half a swell, full colour to the darker shade (or back)
+#define SWELL_DARKEN 60        // how much darker the deep end of the swell is
+#define FLOOD_MS 700           // time's up: the tide's line rises and fills the screen this long
+#define DOCK_NUM_Y 110         // the dock face's number, and its height (kt_digits_168)
+#define DOCK_NUM_H 123
+#define DOCK_FADE_MS 600       // ready <-> dock face: one fades down as the other fades up
+#define BREATHE_MS 1500        // paused: the frozen tide line brightens (then dims) this long
+#define BREATHE_LO 70          // ...between these strengths
+#define BREATHE_HI 210
+#define RECENTRE_MS 420        // the time gains or loses a character: it glides back to centre
+#define START_MS 550           // START: the tide's line rises to its starting height this long
+#define CHIP_SLIDE_MS 200      // the selected-chip outline slides to another chip this long
+#define ROLL_MS 180            // a chip tap: the new time rolls in from above or below
+#define ROLL_PX 18
+#define DRUM_REST_MS 220       // the drum, let go mid-step, glides back onto the value
+#define PRESS_DIP_PX 3         // ...and in by this much all round, corners following
+#define PRESS_MS 90            // buttons dip under the finger this fast
+#define EXIT_MS 500            // leaving the alarm: the line drops away this long
+#define EDGE_PX 3              // the leading line of a fill (alarm rise, HOLD TO CANCEL)
+#define PICK_MAX_MIN 120       // the add-time picker lists 1..this many minutes
+#define PICK_DEFAULT_MIN 10    // where it opens the first time (then: the last amount added)
+#define PICK_ROWS 5            // rows in view; the outer ones fade out
+#define PICK_LINE_SPACE 14
+#define PICK_IDLE_MS 10000     // untouched this long: the picker closes, nothing added
+#define PICK_SNAP_MS 320       // the wheel's glide to rest after a flick or a tap on a row
 
 // Four text levels and two surfaces. Each means one thing.
 #define C_TEXT 0xFFFFFF     // the time, button labels
@@ -40,15 +72,64 @@ LV_FONT_DECLARE(kt_text_22);
 #define C_OUTLINE 0x4A4A4A  // outlined surface
 #define C_WARN 0xFF6B6B
 
-typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS } mode_t;
+typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS, M_PICK } mode_t;
 
 static lv_obj_t *s_root, *s_tide, *s_id, *s_hdr, *s_ghost_hi, *s_digits, *s_ghost_lo, *s_drum;
 static lv_obj_t *s_chips, *s_start, *s_unlock_hint, *s_unlock_bar;
 static lv_obj_t *s_primary, *s_primary_lbl, *s_secondary, *s_secondary_lbl;
-static lv_obj_t *s_pair, *s_pair_btn[2], *s_pair_lbl[2], *s_dismiss, *s_dismiss_lbl;
-static lv_obj_t *s_dock_num, *s_dock_batt, *s_shield;
+static lv_obj_t *s_pair, *s_pair_btn[3], *s_pair_lbl[3], *s_dismiss, *s_dismiss_lbl;
+static lv_obj_t *s_dock_num, *s_dock_batt, *s_dock_tide, *s_shield;
+static int32_t s_dock_level = H;  // dock face: y of the charge line (H: none)
 static lv_obj_t *s_set_info, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
 static lv_obj_t *s_banner, *s_banner_lbl;
+static lv_obj_t *s_pause_line, *s_resume_hint;  // paused: the frozen tide line, "resume now, ready at"
+static int32_t s_hold_w;  // how far the fill has crossed the button, 0..HOLD_W
+// Pause <-> run transition. Each value is where its animation is now, so a quick PWR
+// pause-resume reverses from mid-way instead of jumping.
+static int32_t s_digit_mix;          // 0 = running white .. 255 = paused grey
+static int32_t s_tide_mix;           // 0 = running tint .. 255 = paused tint
+static int32_t s_digits_y = -1;      // y the digits are aligned to (-1: not yet)
+static int32_t s_digits_ty;          // their slide offset from there
+static int32_t s_digits_tx;          // sideways offset while re-centring
+static int32_t s_digits_w = -1;      // width of the time as last shown (-1: new screen)
+static int32_t s_primary_h;
+static bool s_glide_digits;          // set by enter_mode, used by the next set_time
+// Alarm entry: the tide's line comes back up from the bottom and fills the screen with the
+// puck's colour. While it rises, the fill draws the digits itself (white above the line,
+// black below), so the time turns over exactly where the line passes.
+static lv_obj_t *s_flood;
+static bool s_flooding;
+static int32_t s_flood_p;            // 0..1000 through the rise
+static int32_t s_flood_level;        // the line's y, px from the top
+static lv_opa_t s_flood_opa;         // the fill's strength (the snooze thins it to the tide)
+// RISE: the alarm arrives. DRAIN: dismissed, the line drops off the bottom. SINK: snoozed,
+// the line drops to where the new run's tide begins and the colour thins into that tide.
+typedef enum { FILL_RISE, FILL_DRAIN, FILL_SINK } fill_kind_t;
+static fill_kind_t s_flood_kind;
+// Ready screen.
+static lv_obj_t *s_chip_hl;          // outline on the chip that matches the time shown
+static int32_t s_chip_sel = -2;      // its chip, -1 none, -2 not placed yet (no slide)
+static int32_t s_chip_hl_x;
+static int32_t s_drum_off;           // the drum's follow-the-finger offset, px
+static int s_roll_dir;               // a chip tap is changing the time: roll from +1 below / -1 above
+static int32_t s_ready_shown = -1;   // the time the ready screen showed last
+static int32_t s_tide_h;             // the tide's height for the time left
+static int32_t s_tide_rise = 1000;   // 0..1000: how far a just-started tide has risen to it
+static void flood_draw_cb(lv_event_t *e);
+static void dock_num_cb(lv_event_t *e);
+static void press_feedback(lv_obj_t *b, lv_color_t pressed_bg);
+static void press_tint(lv_obj_t *b, lv_color_t tint, lv_opa_t opa);
+static void drum_off_cb(void *o, int32_t v);
+static void glide_ex(void *var, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, uint32_t ms, uint32_t delay,
+                     lv_anim_path_cb_t path, lv_anim_completed_cb_t done);
+// Add-time picker ("MORE" next to +1 / +5): a wheel of minutes over the running or alarm screen.
+static lv_obj_t *s_pick_band, *s_roller, *s_pick_unit, *s_pick_fade[2], *s_pick_note;
+static lv_obj_t *s_pick_btn[2], *s_pick_lbl[2];
+static bool s_pick_open;
+static kt_state_t s_pick_state;   // what it was opened over; any change closes it
+static uint32_t s_pick_touch;     // lv tick of the last touch on it
+static int32_t s_pick_last = PICK_DEFAULT_MIN;
+static int32_t s_pick_centre;     // row under the band as drawn (-1: not read yet)
 
 static mode_t s_mode = M_NONE;
 static uint32_t s_accent;
@@ -63,7 +144,7 @@ static char s_cache[6 + APP_SET_COUNT][48];
 // when the value is unchanged, so anything set per tick goes through these.
 #define NO_COLOR 0xFFFFFFFFu
 static uint32_t s_hdr_color, s_banner_color;
-static int s_blink;
+static int s_blink;  // alarm swell: -1 = not started yet
 static int s_digits_small, s_alarm_tight, s_hint_lit;  // -1 = not applied yet
 static uint32_t s_alarm_since, s_hint_until;
 static bool s_wake_only;  // ready screen lit only for another puck's banner: touch just wakes
@@ -71,6 +152,15 @@ static bool s_wake_only;  // ready screen lit only for another puck's banner: to
 // ---- small helpers ----------------------------------------------------------------
 
 static bool tick_before(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
+
+static bool area_and(lv_area_t *out, const lv_area_t *a, const lv_area_t *b)  // false: no overlap
+{
+    out->x1 = LV_MAX(a->x1, b->x1);
+    out->y1 = LV_MAX(a->y1, b->y1);
+    out->x2 = LV_MIN(a->x2, b->x2);
+    out->y2 = LV_MIN(a->y2, b->y2);
+    return out->x1 <= out->x2 && out->y1 <= out->y2;
+}
 
 static void set_text(lv_obj_t *l, int slot, const char *text)
 {
@@ -108,6 +198,9 @@ static lv_obj_t *button(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32
 {
     lv_obj_t *b = lv_button_create(parent);
     lv_obj_remove_style_all(b);
+    // Sliding off a button lets go of it: it un-dips and does not fire. (A swipe that starts
+    // on a button, like the unlock swipe, must never press it.)
+    lv_obj_set_press_lock(b, false);
     lv_obj_set_pos(b, x, y);
     lv_obj_set_size(b, w, h);
     lv_obj_set_style_radius(b, 18, 0);
@@ -164,6 +257,12 @@ static void drum_cb(lv_event_t *e)
         s_drum_last_y = p.y;
         s_drum_last_ms = now;
         s_drum_travel = 0;
+        lv_anim_delete(s_drum, drum_off_cb);
+        return;
+    }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_drum_travel = 0;
+        glide_ex(s_drum, drum_off_cb, s_drum_off, 0, DRUM_REST_MS, 0, lv_anim_path_ease_out, NULL);
         return;
     }
     if (code != LV_EVENT_PRESSING) return;
@@ -181,10 +280,13 @@ static void drum_cb(lv_event_t *e)
     if (gain_x4 > 16) gain_x4 = 16;
     s_drum_travel += dy * gain_x4;
 
+    // A step is taken half-way to the next detent, so what is left over is within half a
+    // step either way: that is how far the column has moved off its value (at half scale).
     const int32_t detent = DRUM_STEP_PX * 4;
-    int32_t steps = s_drum_travel / detent;
-    if (steps == 0) return;
+    const int32_t steps = (s_drum_travel + (s_drum_travel >= 0 ? detent / 2 : -detent / 2)) / detent;
     s_drum_travel -= steps * detent;
+    drum_off_cb(s_drum, -s_drum_travel / 8);
+    if (steps == 0) return;
     int32_t v = app_timer()->set_s;
     for (int32_t i = 0; i < (steps > 0 ? steps : -steps); i++) v = kt_dial_step(v, steps > 0 ? +1 : -1);
     if (v < 1) v = kt_dial_step(0, +1);
@@ -197,6 +299,7 @@ static const int32_t k_presets[6] = {60, 180, 300, 600, 900, 1800};
 static void chip_cb(lv_event_t *e)
 {
     const int32_t s = (int32_t)(intptr_t)lv_event_get_user_data(e);
+    s_roll_dir = s > s_ready_shown ? +1 : -1;  // larger times sit below: they roll up into place
     ensure_setting();
     app_send(KT_EV_SET_DURATION, s);
 }
@@ -218,10 +321,122 @@ static void primary_cb(lv_event_t *e)
     else if (s_mode == M_RUN_LIVE) app_send(KT_EV_PAUSE, 0);
 }
 
+// HOLD TO CANCEL: while the finger stays down, the puck's colour fills the button from the
+// left behind a bright edge, turning the words black as it goes; when it reaches the
+// right edge the timer is cancelled. Letting go (or sliding off)
+// drains it back. A second press picks up where the fill is, so the time to cancel is
+// always what is left of HOLD_CANCEL_MS.
+static void hold_width_cb(void *o, int32_t v)
+{
+    s_hold_w = v;
+    lv_obj_invalidate(o);
+}
+
+// The fill is drawn by the button itself, as the button's own shape cut off where the fill
+// has reached: its corners are exactly the outline's, also while the button is dipped under
+// the finger. It reaches out under the outline (drawn over it), so no seam shows between.
+static bool hold_shape(lv_obj_t *b, lv_area_t *outer, int32_t *radius, int32_t *fill_x2)
+{
+    if (s_hold_w <= 0) return false;
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    const int32_t tw = lv_obj_get_style_transform_width(b, LV_PART_MAIN);
+    const int32_t th = lv_obj_get_style_transform_height(b, LV_PART_MAIN);
+    const int32_t bw = lv_obj_get_style_border_width(b, LV_PART_MAIN);
+    *outer = (lv_area_t){a.x1 - tw, a.y1 - th, a.x2 + tw, a.y2 + th};
+    *radius = lv_obj_get_style_radius(b, LV_PART_MAIN);
+    const int32_t x1 = outer->x1 + bw, w = outer->x2 - bw - x1 + 1;  // it crosses the inside
+    *fill_x2 = x1 - 1 + w * s_hold_w / HOLD_W;
+    if (s_hold_w >= HOLD_W) *fill_x2 = outer->x2;
+    return *fill_x2 >= x1;
+}
+
+static void hold_draw_cb(lv_event_t *e)
+{
+    lv_obj_t *b = lv_event_get_current_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t outer;
+    int32_t radius, x2;
+    if (!hold_shape(b, &outer, &radius, &x2)) return;
+    const lv_area_t clip_ori = layer->_clip_area;
+    const lv_area_t filled = {outer.x1, outer.y1, x2, outer.y2};
+    lv_area_t c;
+    if (lv_event_get_code(e) == LV_EVENT_DRAW_MAIN_END) {  // over the background, under the words
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.radius = radius;
+        d.bg_opa = LV_OPA_COVER;
+        d.bg_color = lv_color_hex(s_accent);
+        if (area_and(&c, &clip_ori, &filled)) {
+            layer->_clip_area = c;
+            lv_draw_rect(layer, &d, &outer);
+        }
+        // The leading edge: a lighter band, cut from the same shape so it bends at the ends.
+        const lv_area_t edge = {x2 - EDGE_PX + 1, outer.y1, x2, outer.y2};
+        if (area_and(&c, &clip_ori, &edge) && area_and(&c, &c, &filled)) {
+            d.bg_color = lv_color_lighten(lv_color_hex(s_accent), 150);
+            layer->_clip_area = c;
+            lv_draw_rect(layer, &d, &outer);
+        }
+    } else {  // after the words: black over the filled part of them
+        lv_area_t la;
+        lv_obj_get_coords(s_secondary_lbl, &la);
+        if (area_and(&c, &clip_ori, &filled)) {
+            lv_draw_label_dsc_t ld;
+            lv_draw_label_dsc_init(&ld);
+            ld.text = lv_label_get_text(s_secondary_lbl);
+            ld.font = lv_obj_get_style_text_font(s_secondary_lbl, LV_PART_MAIN);
+            ld.color = lv_color_black();
+            layer->_clip_area = c;
+            lv_draw_label(layer, &ld, &la);
+        }
+    }
+    layer->_clip_area = clip_ori;
+}
+
+static void hold_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    app_send(KT_EV_CANCEL, 0);
+}
+
+static void hold_anim(int32_t to, uint32_t full_ms, lv_anim_completed_cb_t done)
+{
+    lv_anim_delete(s_secondary, hold_width_cb);
+    const int32_t dist = to > s_hold_w ? to - s_hold_w : s_hold_w - to;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_secondary);
+    lv_anim_set_exec_cb(&a, hold_width_cb);
+    lv_anim_set_values(&a, s_hold_w, to);
+    lv_anim_set_duration(&a, full_ms * (uint32_t)dist / HOLD_W);
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);  // steady, so it reads as a countdown
+    if (done) lv_anim_set_completed_cb(&a, done);
+    lv_anim_start(&a);
+}
+
+static void hold_style(bool held)
+{
+    lv_obj_set_style_border_color(s_secondary, lv_color_hex(held ? s_accent : C_OUTLINE), 0);
+    lv_obj_set_style_text_color(s_secondary_lbl, lv_color_hex(held ? C_TEXT : C_DIM), 0);
+}
+
+static void hold_reset(void)
+{
+    lv_anim_delete(s_secondary, hold_width_cb);
+    hold_width_cb(s_secondary, 0);
+}
+
 static void cancel_cb(lv_event_t *e)
 {
-    (void)e;
-    app_send(KT_EV_CANCEL, 0);
+    if (s_mode != M_PAUSED) return;
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        hold_style(true);
+        hold_anim(HOLD_W, HOLD_CANCEL_MS, hold_done_cb);
+    } else {  // released or slid off before the fill got across
+        hold_style(false);
+        hold_anim(0, HOLD_RETURN_MS, NULL);
+    }
 }
 
 static bool alarm_guarded(void)
@@ -252,6 +467,75 @@ static void settings_done_cb(lv_event_t *e)
 {
     (void)e;
     app_settings_close();
+}
+
+// ---- add-time picker ----
+
+static bool pick_alarm(void) { return s_pick_state == KT_STATE_ALARMING; }
+
+static void pick_touched(void)
+{
+    s_pick_touch = lv_tick_get();
+    app_picker_touch();  // keeps the screen awake; over the alarm, keeps it quiet
+}
+
+static void pick_open(void)
+{
+    s_pick_open = true;
+    s_pick_state = app_timer()->state;
+    s_pick_centre = -1;
+    lv_roller_set_selected(s_roller, (uint32_t)(s_pick_last - 1), LV_ANIM_OFF);
+    pick_touched();
+    app_wake();  // redraw now, in the picker
+}
+
+static void pick_close(void)
+{
+    if (!s_pick_open) return;
+    s_pick_open = false;
+    keep_live();        // back to the unlocked running screen, not straight to the lock
+    app_picker_done();  // a hushed alarm rings again
+}
+
+static void more_cb(lv_event_t *e)
+{
+    (void)e;
+    if (alarm_guarded()) return;
+    pick_open();
+}
+
+static void roller_cb(lv_event_t *e)
+{
+    (void)e;
+    pick_touched();
+}
+
+static void pick_btn_cb(lv_event_t *e)
+{
+    const bool add = (intptr_t)lv_event_get_user_data(e) != 0;
+    if (!add) {
+        pick_close();
+        app_wake();
+        return;
+    }
+    s_pick_last = (int32_t)lv_roller_get_selected(s_roller) + 1;
+    s_pick_open = false;
+    keep_live();
+    app_send(KT_EV_ADD_TIME, s_pick_last * 60);  // over the alarm: a snooze of that long
+    app_picker_done();
+}
+
+// The row under the band right now, also mid-flick (the roller itself only reports where
+// it comes to rest).
+static int32_t pick_centre_row(void)
+{
+    const lv_obj_t *lbl = lv_obj_get_child(s_roller, 0);
+    const int32_t fh = lv_font_get_line_height(&kt_digits_56), row = fh + PICK_LINE_SPACE;
+    const int32_t mid = lv_obj_get_content_height(s_roller) / 2 - fh / 2;
+    int32_t i = (mid - lv_obj_get_y(lbl) + row / 2) / row;
+    if (i < 0) i = 0;
+    if (i > PICK_MAX_MIN - 1) i = PICK_MAX_MIN - 1;
+    return i;
 }
 
 // The shield sits on the top layer and eats touches: on a dark/dock screen a touch only
@@ -299,6 +583,21 @@ static void build(const app_view_t *v)
     lv_obj_set_style_border_side(s_tide, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(s_tide, 3, 0);
 
+    // Paused: the tide's line stays where the time stopped, in grey, breathing. Its own thin
+    // object, so breathing repaints 3 px, not the tide and the digits over it.
+    s_pause_line = box(s_root);
+    lv_obj_set_size(s_pause_line, W, EDGE_PX);
+    lv_obj_set_style_bg_opa(s_pause_line, BREATHE_LO, 0);
+    lv_obj_set_style_bg_color(s_pause_line, lv_color_hex(C_DIM), 0);
+    lv_obj_set_clickable(s_pause_line, false);
+    show(s_pause_line, false);
+
+    s_flood = box(s_root);  // drawn by flood_draw_cb, under everything but the tide
+    lv_obj_set_size(s_flood, W, H);
+    lv_obj_set_clickable(s_flood, false);
+    lv_obj_add_event_cb(s_flood, flood_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    show(s_flood, false);
+
     s_id = label(s_root, &kt_text_34, s_accent);
     lv_obj_set_pos(s_id, 22, 10);
     lv_label_set_text_fmt(s_id, "%d", v->puck->id);
@@ -310,6 +609,10 @@ static void build(const app_view_t *v)
     s_digits = label(s_root, &kt_digits_168, C_TEXT);
     lv_obj_set_style_text_letter_space(s_digits, -2, 0);
     s_ghost_lo = label(s_root, &kt_digits_56, C_GHOST);
+    s_resume_hint = label(s_root, &kt_text_22, C_HINT);  // under the paused time
+    lv_obj_set_width(s_resume_hint, W);
+    lv_obj_set_style_text_align(s_resume_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(s_resume_hint, 0, 70 + 123 + 22);
 
     s_drum = box(s_root);  // invisible drag zone over the ready-screen digits
     lv_obj_set_pos(s_drum, 0, HEADER_H);
@@ -317,6 +620,8 @@ static void build(const app_view_t *v)
     lv_obj_set_clickable(s_drum, true);
     lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESS_LOST, NULL);
 
     s_chips = box(s_root);
     lv_obj_set_pos(s_chips, 16, 292);
@@ -332,7 +637,16 @@ static void build(const app_view_t *v)
         style_filled(b, l, C_CHIP, C_TEXT);
         lv_label_set_text(l, names[i]);
         lv_obj_add_event_cb(b, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k_presets[i]);
+        press_feedback(b, lv_color_hex(0x343434));  // lit a little under the finger
     }
+    s_chip_hl = box(s_root);
+    lv_obj_set_size(s_chip_hl, 51, 58);
+    lv_obj_set_y(s_chip_hl, 292);
+    lv_obj_set_style_radius(s_chip_hl, 12, 0);
+    lv_obj_set_style_border_width(s_chip_hl, 3, 0);
+    lv_obj_set_style_border_color(s_chip_hl, lv_color_hex(s_accent), 0);
+    lv_obj_set_clickable(s_chip_hl, false);
+    show(s_chip_hl, false);
 
     lv_obj_t *sl;
     s_start = button(s_root, 16, 360, W - 32, 78, &kt_text_34, &sl);
@@ -341,6 +655,7 @@ static void build(const app_view_t *v)
     style_filled(s_start, sl, s_accent, 0x000000);
     lv_label_set_text(sl, "START");
     lv_obj_add_event_cb(s_start, start_cb, LV_EVENT_CLICKED, NULL);
+    press_feedback(s_start, lv_color_darken(lv_color_hex(s_accent), 50));
 
     s_unlock_hint = label(s_root, &kt_text_22, C_DIM);
     lv_label_set_text(s_unlock_hint, "swipe up to unlock");
@@ -352,21 +667,112 @@ static void build(const app_view_t *v)
     lv_obj_set_style_bg_opa(s_unlock_bar, LV_OPA_COVER, 0);
 
     s_primary = button(s_root, 16, 284, W - 32, 76, &kt_text_34, &s_primary_lbl);
+    press_feedback(s_primary, lv_color_darken(lv_color_hex(s_accent), 50));
     lv_obj_add_event_cb(s_primary, primary_cb, LV_EVENT_CLICKED, NULL);
     s_secondary = button(s_root, 16, 372, W - 32, 60, &kt_text_34, &s_secondary_lbl);
+    press_tint(s_secondary, lv_color_white(), 24);  // its fill does the rest
     lv_label_set_text(s_secondary_lbl, "HOLD TO CANCEL");
-    lv_obj_add_event_cb(s_secondary, cancel_cb, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_set_press_lock(s_secondary, false);  // sliding off counts as letting go
+    lv_obj_set_style_border_post(s_secondary, true, 0);  // the outline stays on top of the fill
+    // The fill (hold_draw_cb): the puck's colour behind a lighter leading edge, turning the
+    // words black exactly where it has reached.
+    lv_obj_add_event_cb(s_secondary, hold_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
+    lv_obj_add_event_cb(s_secondary, hold_draw_cb, LV_EVENT_DRAW_POST, NULL);
+    lv_obj_add_event_cb(s_secondary, cancel_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_secondary, cancel_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_secondary, cancel_cb, LV_EVENT_PRESS_LOST, NULL);
 
+    // +1 MIN, +5 MIN, and MORE, which opens the picker for any other amount.
     s_pair = box(s_root);
     lv_obj_set_size(s_pair, W - 32, 70);
+    const int32_t pw = (W - 32 - 2 * 8) / 3;
+    static const char *pair_names[3] = {"+1 MIN", "+5 MIN", "MORE"};
+    for (int i = 0; i < 3; i++) {
+        s_pair_btn[i] = button(s_pair, i * (pw + 8), 0, pw, 70, &kt_text_34, &s_pair_lbl[i]);
+        press_tint(s_pair_btn[i], lv_color_white(), 40);  // over the alarm: see enter_mode
+        lv_label_set_text(s_pair_lbl[i], pair_names[i]);
+        // The unlock swipe starts on this row: a swipe that slides off must not fire it.
+        lv_obj_set_press_lock(s_pair_btn[i], false);
+        if (i < 2) lv_obj_add_event_cb(s_pair_btn[i], pair_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(i == 0 ? 60 : 300));
+        else lv_obj_add_event_cb(s_pair_btn[i], more_cb, LV_EVENT_CLICKED, NULL);
+    }
+
+    // The picker: a wheel of minutes. It follows the finger, coasts after a flick and
+    // glides to rest on a row; rows fade out towards the edges. The band behind it marks
+    // the amount that ADD will add.
+    const int32_t fh = lv_font_get_line_height(&kt_digits_56);
+    const int32_t roller_h = PICK_ROWS * (fh + PICK_LINE_SPACE);  // what set_visible_row_count gives
+    const int32_t roller_y = HEADER_H + 2, band_h = fh + 22;
+    s_pick_band = box(s_root);
+    lv_obj_set_pos(s_pick_band, 16, roller_y + roller_h / 2 - band_h / 2);
+    lv_obj_set_size(s_pick_band, W - 32, band_h);
+    lv_obj_set_style_radius(s_pick_band, 14, 0);
+    lv_obj_set_style_bg_opa(s_pick_band, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_pick_band, lv_color_hex(C_CHIP), 0);
+    lv_obj_set_style_border_width(s_pick_band, 3, 0);
+    lv_obj_set_style_border_color(s_pick_band, lv_color_hex(s_accent), 0);
+    s_pick_unit = label(s_pick_band, &kt_text_34, C_DIM);
+    lv_label_set_text(s_pick_unit, "MIN");
+    // On the digits' baseline, as a unit reads after its number (positions are inside the border).
+    lv_obj_set_pos(s_pick_unit, 193, band_h / 2 - 3 + fh / 2 + kt_text_34.base_line - lv_font_get_line_height(&kt_text_34));
+
+    static char opts[PICK_MAX_MIN * 4];
+    size_t n = 0;
+    for (int i = 1; i <= PICK_MAX_MIN; i++) n += (size_t)snprintf(opts + n, sizeof opts - n, i > 1 ? "\n%d" : "%d", i);
+    s_roller = lv_roller_create(s_root);
+    lv_obj_remove_style_all(s_roller);
+    lv_roller_set_options(s_roller, opts, LV_ROLLER_MODE_NORMAL);
+    lv_obj_set_style_text_font(s_roller, &kt_digits_56, 0);
+    lv_obj_set_style_text_font(s_roller, &kt_digits_56, LV_PART_SELECTED);
+    lv_obj_set_style_text_color(s_roller, lv_color_hex(C_GHOST), 0);
+    lv_obj_set_style_text_color(s_roller, lv_color_hex(C_TEXT), LV_PART_SELECTED);
+    lv_obj_set_style_text_align(s_roller, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_line_space(s_roller, PICK_LINE_SPACE, 0);
+    lv_obj_set_style_anim_duration(s_roller, PICK_SNAP_MS, 0);
+    lv_obj_set_pos(s_roller, 16, roller_y);
+    // Full width, so a drag anywhere on the wheel turns it; the numbers end just left of "MIN".
+    lv_obj_set_width(s_roller, W - 32);
+    lv_obj_set_style_pad_right(s_roller, W - 32 - 182, 0);
+    lv_roller_set_visible_row_count(s_roller, PICK_ROWS);
+    lv_obj_add_event_cb(s_roller, roller_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_roller, roller_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_roller, roller_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    // Black-to-clear over the outer rows, so the wheel seems to turn away from view.
     for (int i = 0; i < 2; i++) {
-        s_pair_btn[i] = button(s_pair, i * ((W - 32) / 2 + 5), 0, (W - 32) / 2 - 5, 70, &kt_text_34, &s_pair_lbl[i]);
-        lv_label_set_text(s_pair_lbl[i], i == 0 ? "+1 MIN" : "+5 MIN");
-        lv_obj_add_event_cb(s_pair_btn[i], pair_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(i == 0 ? 60 : 300));
+        lv_obj_t *f = s_pick_fade[i] = box(s_root);
+        const int32_t fade_h = (roller_h - band_h) / 2;
+        lv_obj_set_size(f, W, fade_h);
+        lv_obj_set_pos(f, 0, i == 0 ? roller_y : roller_y + roller_h - fade_h);
+        lv_obj_set_style_bg_opa(f, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(f, lv_color_black(), 0);
+        lv_obj_set_style_bg_grad_color(f, lv_color_black(), 0);
+        lv_obj_set_style_bg_grad_dir(f, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_bg_main_opa(f, i == 0 ? LV_OPA_COVER : 0, 0);
+        lv_obj_set_style_bg_grad_opa(f, i == 0 ? 0 : LV_OPA_COVER, 0);
+        lv_obj_set_clickable(f, false);  // touches go through to the wheel
+    }
+
+    s_pick_note = label(s_root, &kt_text_26, C_DIM);
+    lv_obj_set_width(s_pick_note, W - 32);
+    lv_obj_set_style_text_align(s_pick_note, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(s_pick_note, 16, roller_y + roller_h + 6);
+
+    const int32_t bw = (W - 32) / 2 - 5;
+    for (int i = 0; i < 2; i++) {
+        s_pick_btn[i] = button(s_root, 16 + i * (bw + 10), 364, bw, 70, &kt_text_34, &s_pick_lbl[i]);
+        if (i == 0) style_outline(s_pick_btn[i], s_pick_lbl[i], C_OUTLINE, C_TEXT);
+        else style_filled(s_pick_btn[i], s_pick_lbl[i], s_accent, 0x000000);
+        if (i == 0) press_tint(s_pick_btn[i], lv_color_white(), 40);
+        else press_feedback(s_pick_btn[i], lv_color_darken(lv_color_hex(s_accent), 50));
+        lv_label_set_text(s_pick_lbl[i], i == 0 ? "CANCEL" : "ADD");
+        lv_obj_set_press_lock(s_pick_btn[i], false);  // same row: a slide off does nothing
+        lv_obj_add_event_cb(s_pick_btn[i], pick_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 
     s_dismiss = button(s_root, 16, 306, W - 32, 126, &kt_text_34, &s_dismiss_lbl);
     lv_obj_set_style_radius(s_dismiss, 22, 0);
+    press_feedback(s_dismiss, lv_color_hex(0x2A2A2A));  // after the radius: it follows it
     lv_obj_set_style_transform_scale(s_dismiss_lbl, 340, 0);  // ~45 px from the 34 px font
     lv_obj_set_style_transform_pivot_x(s_dismiss_lbl, lv_pct(50), 0);
     lv_obj_set_style_transform_pivot_y(s_dismiss_lbl, lv_pct(50), 0);
@@ -375,10 +781,23 @@ static void build(const app_view_t *v)
     lv_obj_add_event_cb(s_dismiss, dismiss_cb, LV_EVENT_CLICKED, NULL);
 
     // The dock face carries the puck's colour too, dimmed: four in a row read as a set.
+    // Behind it, a faint tide filled to the battery level, with the tide's thin line on top;
+    // where the line has reached, the number is in full colour (dock_num_cb). Static: it
+    // only repaints when the level moves.
+    s_dock_tide = box(s_root);
+    lv_obj_set_width(s_dock_tide, W);
+    lv_obj_set_style_bg_opa(s_dock_tide, 60, 0);
+    lv_obj_set_style_bg_color(s_dock_tide, lv_color_hex(s_accent), 0);
+    lv_obj_set_style_border_side(s_dock_tide, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(s_dock_tide, EDGE_PX, 0);
+    lv_obj_set_style_border_color(s_dock_tide, lv_color_hex(s_accent), 0);
+    lv_obj_set_style_border_opa(s_dock_tide, 153, 0);
+    lv_obj_set_clickable(s_dock_tide, false);
     s_dock_num = label(s_root, &kt_digits_168, C_TEXT);
+    lv_obj_add_event_cb(s_dock_num, dock_num_cb, LV_EVENT_DRAW_POST, NULL);
     lv_obj_set_style_text_color(s_dock_num, lv_color_mix(lv_color_hex(s_accent), lv_color_black(), 153), 0);
     lv_label_set_text_fmt(s_dock_num, "%d", v->puck->id);
-    lv_obj_align(s_dock_num, LV_ALIGN_TOP_MID, 0, 110);
+    lv_obj_align(s_dock_num, LV_ALIGN_TOP_MID, 0, DOCK_NUM_Y);
     s_dock_batt = label(s_root, &kt_text_26, C_HINT);
     lv_obj_align(s_dock_batt, LV_ALIGN_TOP_MID, 0, 330);
 
@@ -389,6 +808,7 @@ static void build(const app_view_t *v)
         lv_obj_t *l;
         s_set_row[i] = button(s_root, 16, 88 + i * 58, W - 32, 50, &kt_text_26, &l);
         lv_obj_set_style_radius(s_set_row[i], 14, 0);
+        press_feedback(s_set_row[i], lv_color_hex(0x343434));
         style_filled(s_set_row[i], l, C_CHIP, C_TEXT);
         lv_label_set_text(l, app_setting_label((app_setting_t)i));
         lv_obj_align(l, LV_ALIGN_LEFT_MID, 14, 0);
@@ -399,6 +819,7 @@ static void build(const app_view_t *v)
     lv_obj_t *dl;
     s_set_done = button(s_root, 16, 386, W - 32, 50, &kt_text_34, &dl);
     lv_obj_set_style_radius(s_set_done, 14, 0);
+    press_feedback(s_set_done, lv_color_darken(lv_color_hex(s_accent), 50));
     style_filled(s_set_done, dl, s_accent, 0x000000);
     lv_label_set_text(dl, "DONE");
     lv_obj_add_event_cb(s_set_done, settings_done_cb, LV_EVENT_CLICKED, NULL);
@@ -420,11 +841,409 @@ static void build(const app_view_t *v)
     lv_obj_add_event_cb(s_shield, shield_cb, LV_EVENT_PRESSING, NULL);
 }
 
+// ---- pause <-> run transition -----------------------------------------------------
+// The digits glide to their new place and colour, the tide changes tint, PAUSE becomes
+// RESUME in place, and whatever buttons are new fade and rise in. All eased, all short:
+// the state has already changed (and the cue sounded) when this starts.
+
+static void glide_ex(void *var, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, uint32_t ms, uint32_t delay,
+                     lv_anim_path_cb_t path, lv_anim_completed_cb_t done)
+{
+    lv_anim_delete(var, cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, var);
+    lv_anim_set_exec_cb(&a, cb);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_duration(&a, ms);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_set_path_cb(&a, path);
+    if (done) lv_anim_set_completed_cb(&a, done);
+    cb(var, from);
+    lv_anim_start(&a);
+}
+
+static void glide(void *var, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, uint32_t ms, uint32_t delay)
+{
+    glide_ex(var, cb, from, to, ms, delay, lv_anim_path_ease_in_out, NULL);
+}
+
+static void digit_mix_cb(void *o, int32_t v)
+{
+    s_digit_mix = v;
+    lv_obj_set_style_text_color(o, lv_color_mix(lv_color_hex(C_DIM), lv_color_hex(C_TEXT), (uint8_t)v), 0);
+}
+
+static void digits_ty_cb(void *o, int32_t v)
+{
+    s_digits_ty = v;
+    lv_obj_set_style_translate_y(o, v, 0);
+}
+
+static void digits_tx_cb(void *o, int32_t v)
+{
+    s_digits_tx = v;
+    lv_obj_set_style_translate_x(o, v, 0);
+}
+
+// Running: the puck's colour at 20 % with a 60 % top line. Paused: a faint grey, no line.
+static void tide_cb(void *o, int32_t v)
+{
+    s_tide_mix = v;
+    lv_obj_set_style_bg_color(o, lv_color_mix(lv_color_white(), lv_color_hex(s_accent), (uint8_t)v), 0);
+    lv_obj_set_style_bg_opa(o, (lv_opa_t)(51 - (51 - 18) * v / 255), 0);
+    lv_obj_set_style_border_opa(o, (lv_opa_t)(153 - 153 * v / 255), 0);
+}
+
+static void primary_h_cb(void *o, int32_t v)
+{
+    s_primary_h = v;
+    lv_obj_set_height(o, v);
+}
+
+static void opa_cb(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
+static void ty_cb(void *o, int32_t v) { lv_obj_set_style_translate_y(o, v, 0); }
+
+static void settle(lv_obj_t *o)  // no fade in progress: fully there, in place
+{
+    lv_anim_delete(o, opa_cb);
+    lv_anim_delete(o, ty_cb);
+    lv_obj_set_style_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_translate_y(o, 0, 0);
+}
+
+static void fade_out_done(lv_anim_t *a) { show((lv_obj_t *)a->var, false); }
+
+// Something the new screen no longer has: shown a moment longer, fading, then gone.
+static void fade_out_ms(lv_obj_t *o, uint32_t ms)
+{
+    show(o, true);
+    glide_ex(o, opa_cb, LV_OPA_COVER, LV_OPA_TRANSP, ms, 0, lv_anim_path_ease_out, fade_out_done);
+}
+
+static void fade_out(lv_obj_t *o) { fade_out_ms(o, TRANS_FADE_MS * 3 / 4); }
+
+static void fade_in_ms(lv_obj_t *o, uint32_t ms, uint32_t delay)
+{
+    glide(o, opa_cb, LV_OPA_TRANSP, LV_OPA_COVER, ms, delay);
+    glide(o, ty_cb, TRANS_RISE_PX, 0, ms, delay);
+}
+
+static void fade_in_after(lv_obj_t *o, uint32_t delay) { fade_in_ms(o, TRANS_FADE_MS, delay); }
+
+static void fade_in(lv_obj_t *o) { fade_in_after(o, TRANS_FADE_DELAY_MS); }
+
+static bool is_run_mode(mode_t m) { return m == M_RUN_LOCKED || m == M_RUN_LIVE; }
+
+// ---- alarm swell ------------------------------------------------------------------
+// Once the rise has finished the colour breathes: eased from full to a darker shade and
+// back, once a second. Same rhythm and depth as the old blink, without the hard edge.
+
+static void swell_cb(void *o, int32_t v)
+{
+    lv_obj_set_style_bg_color(o, lv_color_darken(lv_color_hex(s_accent), (lv_opa_t)v), 0);
+}
+
+static void swell_start(void)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_root);
+    lv_anim_set_exec_cb(&a, swell_cb);
+    lv_anim_set_values(&a, 0, SWELL_DARKEN);  // starts on the full colour the flood ends on
+    lv_anim_set_duration(&a, SWELL_MS);
+    lv_anim_set_reverse_duration(&a, SWELL_MS);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+static void swell_stop(void) { lv_anim_delete(s_root, swell_cb); }
+
+// ---- alarm rise -------------------------------------------------------------------
+// When the time runs out the tide, which has sunk to nothing, comes back: its line rises
+// fast and slows as it nears the top, the puck's colour filling in behind it. The line
+// itself is a lighter shade, so the edge reads as one crisp stroke, and it fades into the
+// fill as it arrives. Everything it passes turns to the alarm's black.
+
+static int32_t flood_ease(int32_t p)  // ease-out cubic, 0..1000
+{
+    const int32_t q = 1000 - p;
+    return 1000 - q * q / 1000 * q / 1000;
+}
+
+static int32_t exit_ease(int32_t p)  // ease-in-out cubic, 0..1000: lets go, then lands softly
+{
+    if (p < 500) return 4 * p * p / 1000 * p / 1000;
+    const int32_t q = 1000 - p;
+    return 1000 - 4 * q * q / 1000 * q / 1000;
+}
+
+static void flood_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_current_target(e), &a);
+    const int32_t p = s_flood_p, level = a.y1 + s_flood_level;
+    const lv_color_t accent = lv_color_hex(s_accent);
+    const bool rise = s_flood_kind == FILL_RISE;
+
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = s_flood_opa;
+    d.bg_color = accent;
+    lv_area_t r = {a.x1, LV_MAX(level, a.y1), a.x2, a.y2};
+    if (r.y1 <= r.y2) lv_draw_rect(layer, &d, &r);
+    // The edge: full strength while it moves, blending into the fill over the last third
+    // of a rise (it arrives at the top); on the way out it fades with the fill.
+    const lv_opa_t edge = (lv_opa_t)(!rise || p < 700 ? 255 : 255 * (1000 - p) / 300);
+    d.bg_color = lv_color_mix(lv_color_lighten(accent, 150), accent, edge);
+    r = (lv_area_t){a.x1, LV_MAX(level, a.y1), a.x2, level + EDGE_PX - 1};
+    if (r.y1 <= r.y2) lv_draw_rect(layer, &d, &r);
+
+    // The digits, cut at the line: white above it, black below. On the way out the real
+    // digits show above the line by themselves; only the part still under colour is drawn.
+    if (lv_obj_is_hidden(s_digits)) return;
+    lv_area_t da;
+    lv_obj_get_coords(s_digits, &da);
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.text = lv_label_get_text(s_digits);
+    ld.font = lv_obj_get_style_text_font(s_digits, 0);
+    ld.letter_space = lv_obj_get_style_text_letter_space(s_digits, 0);
+    ld.opa = s_flood_opa;
+    const lv_area_t clip_ori = layer->_clip_area;
+    const lv_area_t parts[2] = {{da.x1, da.y1, da.x2, level - 1}, {da.x1, level, da.x2, da.y2}};
+    for (int i = rise ? 0 : 1; i < 2; i++) {
+        lv_area_t c;
+        if (!area_and(&c, &clip_ori, &parts[i]) || !area_and(&c, &c, &da)) continue;
+        layer->_clip_area = c;
+        ld.color = i == 0 ? lv_color_white() : lv_color_black();
+        lv_draw_label(layer, &ld, &da);
+    }
+    layer->_clip_area = clip_ori;
+}
+
+static void flood_cb(void *o, int32_t v)
+{
+    s_flood_p = v;
+    switch (s_flood_kind) {
+    case FILL_RISE:  // from the bottom to just off the top
+        s_flood_level = H - (H + EDGE_PX) * flood_ease(v) / 1000;
+        s_flood_opa = LV_OPA_COVER;
+        break;
+    case FILL_DRAIN:  // from just off the top to the bottom
+        s_flood_level = -EDGE_PX + (H + EDGE_PX) * exit_ease(v) / 1000;
+        s_flood_opa = LV_OPA_COVER;
+        break;
+    case FILL_SINK:  // down to the new tide's line, thinning to nothing over the tide
+        s_flood_level = -EDGE_PX + (HEADER_H + EDGE_PX) * exit_ease(v) / 1000;
+        s_flood_opa = (lv_opa_t)(255 - 255 * exit_ease(v) / 1000);
+        break;
+    }
+    lv_obj_invalidate(o);
+}
+
+static void flood_stop(void)
+{
+    lv_anim_delete(s_flood, flood_cb);
+    s_flooding = false;
+    show(s_flood, false);
+    lv_obj_set_clickable(s_flood, false);
+    lv_obj_set_style_text_opa(s_digits, LV_OPA_COVER, 0);  // the label draws itself again
+}
+
+static void flood_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    const bool rise = s_flood_kind == FILL_RISE;
+    flood_stop();
+    if (rise) {
+        lv_obj_set_style_bg_color(s_root, lv_color_hex(s_accent), 0);  // the fill, now the screen
+        s_blink = -1;  // the alarm's swell starts from here
+    }
+}
+
+static void flood_start(fill_kind_t kind)
+{
+    s_flood_kind = kind;
+    s_flooding = kind == FILL_RISE;
+    show(s_flood, true);
+    if (kind == FILL_RISE) {
+        // Under the header and buttons, which it reveals; it draws the digits itself.
+        lv_obj_move_to_index(s_flood, lv_obj_get_index(s_tide) + 1);
+        lv_obj_set_style_text_opa(s_digits, LV_OPA_TRANSP, 0);
+    } else {
+        // Over the new screen, hiding what the line has not reached yet, and eating taps
+        // meanwhile: a second tap on DISMISS must not land on START underneath.
+        lv_obj_move_foreground(s_flood);
+        lv_obj_set_clickable(s_flood, true);
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_flood);
+    lv_anim_set_exec_cb(&a, flood_cb);
+    lv_anim_set_values(&a, 0, 1000);
+    lv_anim_set_duration(&a, kind == FILL_RISE ? FLOOD_MS : EXIT_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);  // eased in flood_cb
+    lv_anim_set_completed_cb(&a, flood_done_cb);
+    flood_cb(s_flood, 0);
+    lv_anim_start(&a);
+}
+
+// ---- ready screen -----------------------------------------------------------------
+
+// The tide's height, as far as a just-started run has risen to it.
+static void tide_place(void)
+{
+    const int32_t h = s_tide_h * s_tide_rise / 1000;
+    lv_obj_set_height(s_tide, h);
+    lv_obj_set_y(s_tide, H - h);
+    lv_obj_set_y(s_pause_line, H - h);
+}
+
+static void tide_rise_cb(void *o, int32_t v)
+{
+    (void)o;
+    s_tide_rise = v;
+    tide_place();
+}
+
+static void chip_hl_x_cb(void *o, int32_t v)
+{
+    s_chip_hl_x = v;
+    lv_obj_set_x(o, v);
+}
+
+static int32_t chip_x(int i) { return 16 + i * (51 + 6); }
+
+// The outline sits on the chip that matches the time shown, and slides when it changes.
+static void chip_select(int32_t value)
+{
+    int32_t i = -1;
+    for (int k = 0; k < 6; k++) {
+        if (k_presets[k] == value) i = k;
+    }
+    if (i == s_chip_sel) return;
+    const int32_t was = s_chip_sel;
+    s_chip_sel = i;
+    if (i < 0) {
+        if (was >= 0) fade_out(s_chip_hl);
+        else show(s_chip_hl, false);
+        return;
+    }
+    settle(s_chip_hl);
+    show(s_chip_hl, true);
+    if (was >= 0) {
+        glide(s_chip_hl, chip_hl_x_cb, s_chip_hl_x, chip_x(i), CHIP_SLIDE_MS, 0);
+    } else {
+        chip_hl_x_cb(s_chip_hl, chip_x(i));
+        if (was == -1) glide(s_chip_hl, opa_cb, LV_OPA_TRANSP, LV_OPA_COVER, TRANS_FADE_MS, 0);
+    }
+}
+
+// The drum follows the finger between values: the column of times moves with it by up to
+// half a step, flips to the next value, and glides back to rest when the finger lifts.
+static void drum_off_cb(void *o, int32_t v)
+{
+    (void)o;
+    s_drum_off = v;
+    digits_ty_cb(s_digits, v);
+    lv_obj_set_style_translate_y(s_ghost_hi, v, 0);
+    lv_obj_set_style_translate_y(s_ghost_lo, v, 0);
+}
+
+// Every button dips under the finger: in by PRESS_DIP_PX all round, its colour shifted. Its
+// corners shrink by as much, so the dipped shape runs parallel to the resting one (and to a
+// selection outline around it). A filled button takes a darker or lighter fill; an outlined
+// one (no fill of its own) takes a faint tint of white, or of black over the alarm colour.
+// Call it after the button's radius is set.
+static void press_tint(lv_obj_t *b, lv_color_t tint, lv_opa_t opa)
+{
+    static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, LV_STYLE_BG_OPA, LV_STYLE_TRANSFORM_WIDTH,
+                                            LV_STYLE_TRANSFORM_HEIGHT, LV_STYLE_RADIUS, 0};
+    static lv_style_transition_dsc_t tr;
+    static bool tr_ready;
+    if (!tr_ready) {
+        lv_style_transition_dsc_init(&tr, props, lv_anim_path_ease_out, PRESS_MS, 0, NULL);
+        tr_ready = true;
+    }
+    lv_obj_set_style_transition(b, &tr, 0);
+    lv_obj_set_style_transition(b, &tr, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(b, tint, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, opa, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_width(b, -PRESS_DIP_PX, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_height(b, -PRESS_DIP_PX, LV_STATE_PRESSED);
+    lv_style_value_t r = {.num = 0};  // the resting radius, even if it is pressed right now
+    lv_obj_get_local_style_prop(b, LV_STYLE_RADIUS, &r, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_radius(b, LV_MAX(0, r.num - PRESS_DIP_PX), LV_STATE_PRESSED);
+}
+
+static void press_feedback(lv_obj_t *b, lv_color_t pressed_bg) { press_tint(b, pressed_bg, LV_OPA_COVER); }
+
+// ---- dock face --------------------------------------------------------------------
+
+// The part of the number under the charge line, again in full colour over the dim one.
+static void dock_num_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t na, ra, c;
+    lv_obj_get_coords(o, &na);
+    lv_obj_get_coords(s_root, &ra);
+    const lv_area_t below = {na.x1, ra.y1 + s_dock_level, na.x2, na.y2};
+    if (!area_and(&c, &layer->_clip_area, &below)) return;
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    lv_obj_init_draw_label_dsc(o, LV_PART_MAIN, &ld);  // same font, spacing and opacity
+    ld.text = lv_label_get_text(o);
+    ld.color = lv_color_hex(s_accent);
+    const lv_area_t clip_ori = layer->_clip_area;
+    layer->_clip_area = c;
+    lv_draw_label(layer, &ld, &na);
+    layer->_clip_area = clip_ori;
+}
+
+// The number is the gauge: the line sits at its foot when empty and at its top when full,
+// so it always runs across the number; the tide fills from there to the bottom.
+static void dock_level(int pct)
+{
+    const int32_t y = pct < 0 ? H : DOCK_NUM_Y + DOCK_NUM_H - LV_CLAMP(0, pct, 100) * DOCK_NUM_H / 100;
+    if (y == s_dock_level) return;
+    s_dock_level = y;
+    show(s_dock_tide, y < H);
+    lv_obj_set_pos(s_dock_tide, 0, y);
+    lv_obj_set_height(s_dock_tide, H - y);
+    lv_obj_invalidate(s_dock_num);
+}
+
+// ---- paused -----------------------------------------------------------------------
+
+static void line_opa_cb(void *o, int32_t v) { lv_obj_set_style_bg_opa(o, (lv_opa_t)v, 0); }
+
+// The frozen line breathes: slow, so it reads as waiting, not as an alarm.
+static void breathe_start(uint32_t delay)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_pause_line);
+    lv_anim_set_exec_cb(&a, line_opa_cb);
+    lv_anim_set_values(&a, BREATHE_LO, BREATHE_HI);
+    lv_anim_set_duration(&a, BREATHE_MS);
+    lv_anim_set_reverse_duration(&a, BREATHE_MS);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    line_opa_cb(s_pause_line, BREATHE_LO);
+    lv_anim_start(&a);
+}
+
 // ---- per-mode layout --------------------------------------------------------------
 
 static mode_t mode_for(const app_view_t *v)
 {
     if (v->screen_off && v->state != KT_STATE_ALARMING) return M_OFF;
+    if (s_pick_open) return M_PICK;
     if (v->settings_open) return M_SETTINGS;
     if (v->dock_face) return M_DOCK;
     switch (v->state) {
@@ -438,9 +1257,46 @@ static mode_t mode_for(const app_view_t *v)
 static void enter_mode(mode_t m)
 {
     const bool ready = m == M_READY, run = m == M_RUN_LOCKED || m == M_RUN_LIVE, alarm = m == M_ALARM;
-    const bool dock = m == M_DOCK, off = m == M_OFF, set = m == M_SETTINGS;
+    const bool dock = m == M_DOCK, off = m == M_OFF, set = m == M_SETTINGS, pick = m == M_PICK;
 
-    lv_obj_set_style_bg_color(s_root, alarm ? lv_color_hex(s_accent) : lv_color_black(), 0);
+    hold_reset();  // a half-held cancel never carries over to the next time the button shows
+    flood_stop();
+    swell_stop();
+    // The time ran out with the screen in view, or the alarm switched it on: rise in.
+    // Back from the picker, or after a reset, the alarm is simply there.
+    const bool flood = alarm && (is_run_mode(s_mode) || s_mode == M_OFF);
+    // Leaving the alarm: dismissed (to the ready screen) or snoozed (to the new run).
+    const bool drain = s_mode == M_ALARM && ready, sink = s_mode == M_ALARM && run;
+
+    // Pausing or resuming (by touch or PWR, locked or not) animates; every other change
+    // of screen is instant.
+    const bool paused = m == M_PAUSED;
+    const bool glide_now = (paused && is_run_mode(s_mode)) || (is_run_mode(m) && s_mode == M_PAUSED);
+    // START (touch or PWR): the tide rises in under the time, the ready controls fade.
+    const bool starting = s_mode == M_READY && is_run_mode(m);
+    const bool had_chip = s_chip_sel >= 0;
+    static lv_obj_t *const *const k_faders[] = {&s_hdr, &s_primary, &s_primary_lbl, &s_secondary, &s_pair, &s_unlock_hint,
+                                                &s_unlock_bar, &s_chips, &s_start, &s_ghost_hi, &s_ghost_lo, &s_chip_hl,
+                                                &s_pause_line, &s_resume_hint, &s_id, &s_dock_num, &s_dock_batt,
+                                                &s_dock_tide};
+    for (size_t i = 0; i < sizeof k_faders / sizeof k_faders[0]; i++) settle(*k_faders[i]);
+    lv_anim_delete(s_digits, opa_cb);
+    lv_obj_set_style_opa(s_digits, LV_OPA_COVER, 0);
+    lv_anim_delete(s_drum, drum_off_cb);
+    lv_anim_delete(s_chip_hl, chip_hl_x_cb);
+    s_chip_sel = -2;
+    s_roll_dir = 0;
+    s_ready_shown = -1;
+    lv_anim_delete(s_tide, tide_rise_cb);
+    s_tide_rise = 1000;
+    lv_anim_delete(s_pause_line, line_opa_cb);
+    lv_anim_delete(s_digits, digit_mix_cb);
+    lv_anim_delete(s_tide, tide_cb);
+    lv_anim_delete(s_primary, primary_h_cb);
+    s_glide_digits = glide_now || starting;
+    s_drum_off = 0;  // the digits' own offset carries over into their glide; the ghosts go
+
+    lv_obj_set_style_bg_color(s_root, alarm && !flood ? lv_color_hex(s_accent) : lv_color_black(), 0);
     show(s_id, !dock && !off);
     lv_obj_set_style_text_color(s_id, alarm ? lv_color_black() : lv_color_hex(s_accent), 0);
     show(s_hdr, !dock && !off);
@@ -448,67 +1304,145 @@ static void enter_mode(mode_t m)
     show(s_ghost_hi, ready);
     show(s_ghost_lo, ready);
     show(s_drum, ready);
-    show(s_digits, !dock && !off && !set);
+    show(s_digits, !dock && !off && !set && !pick);
+    show(s_pick_band, pick);
+    show(s_roller, pick);
+    show(s_pick_fade[0], pick);
+    show(s_pick_fade[1], pick);
+    show(s_pick_note, pick);
+    show(s_pick_btn[0], pick);
+    show(s_pick_btn[1], pick);
     show(s_set_info, set);
     for (int i = 0; i < APP_SET_COUNT; i++) show(s_set_row[i], set);
     show(s_set_done, set);
     show(s_chips, ready);
+    show(s_chip_hl, false);  // placed by the first chip_select()
     show(s_start, ready);
     show(s_unlock_hint, m == M_RUN_LOCKED);
     show(s_unlock_bar, m == M_RUN_LOCKED);
     show(s_primary, m == M_PAUSED || m == M_RUN_LIVE);
     show(s_secondary, m == M_PAUSED);
+    show(s_pause_line, m == M_PAUSED);
+    show(s_resume_hint, m == M_PAUSED);
     show(s_pair, alarm || m == M_RUN_LIVE);
     show(s_dismiss, alarm);
     show(s_dock_num, dock);
+    show(s_dock_tide, dock && s_dock_level < H);
     show(s_dock_batt, dock);
     show(s_shield, m == M_RUN_LOCKED || dock || off);
 
-    lv_obj_set_style_text_color(s_digits, alarm ? lv_color_black() : lv_color_hex(m == M_PAUSED ? C_DIM : C_TEXT), 0);
+    if (glide_now) glide(s_digits, digit_mix_cb, s_digit_mix, paused ? 255 : 0, TRANS_MS, 0);
+    else if (alarm) lv_obj_set_style_text_color(s_digits, lv_color_black(), 0);
+    else digit_mix_cb(s_digits, paused ? 255 : 0);
     lv_obj_align(s_ghost_hi, LV_ALIGN_TOP_MID, 0, 54);
     lv_obj_align(s_ghost_lo, LV_ALIGN_TOP_MID, 0, 238);
     s_digits_small = s_alarm_tight = s_hint_lit = -1;  // fonts and spacing are applied with the first text
+    s_digits_w = -1;  // a new screen places its time at once
+    lv_anim_delete(s_digits, digits_tx_cb);
+    digits_tx_cb(s_digits, 0);
     if (alarm) s_alarm_since = lv_tick_get();
 
     // "DONE" on the alarm is the one status word that has to carry: bold, a size up.
     lv_obj_set_style_text_font(s_hdr, alarm ? &kt_text_34 : &kt_text_26, 0);
     lv_obj_align(s_hdr, LV_ALIGN_TOP_RIGHT, -22, alarm ? 10 : 18);
 
-    if (run || m == M_PAUSED) {
-        lv_obj_set_style_bg_color(s_tide, m == M_PAUSED ? lv_color_white() : lv_color_hex(s_accent), 0);
-        lv_obj_set_style_bg_opa(s_tide, m == M_PAUSED ? 18 : 51, 0);
+    if (run || paused) {
         lv_obj_set_style_border_color(s_tide, lv_color_hex(s_accent), 0);
-        lv_obj_set_style_border_opa(s_tide, m == M_PAUSED ? LV_OPA_TRANSP : 153, 0);
+        if (glide_now) glide(s_tide, tide_cb, s_tide_mix, paused ? 255 : 0, TRANS_MS, 0);
+        else tide_cb(s_tide, paused ? 255 : 0);
     }
 
     if (m == M_PAUSED) {
         style_filled(s_primary, s_primary_lbl, s_accent, 0x000000);
         lv_obj_set_pos(s_primary, 16, 284);
-        lv_obj_set_height(s_primary, 76);
         lv_label_set_text(s_primary_lbl, "RESUME");
         style_outline(s_secondary, s_secondary_lbl, C_OUTLINE, C_DIM);
     } else if (m == M_RUN_LIVE) {
         style_filled(s_primary, s_primary_lbl, s_accent, 0x000000);
         lv_obj_set_pos(s_primary, 16, 284);
-        lv_obj_set_height(s_primary, 68);
         lv_label_set_text(s_primary_lbl, "PAUSE");
         lv_obj_set_pos(s_pair, 16, 364);
         lv_obj_set_height(s_pair, 64);
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 3; i++) {
             lv_obj_set_height(s_pair_btn[i], 64);
             style_outline(s_pair_btn[i], s_pair_lbl[i], C_OUTLINE, C_TEXT);
+            press_tint(s_pair_btn[i], lv_color_white(), 40);
         }
     } else if (alarm) {
         lv_obj_set_pos(s_pair, 16, 222);
         lv_obj_set_height(s_pair, 70);
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 3; i++) {
             lv_obj_set_height(s_pair_btn[i], 70);
             style_outline(s_pair_btn[i], s_pair_lbl[i], 0x000000, 0x000000);
+            press_tint(s_pair_btn[i], lv_color_black(), 60);  // a shadow on the alarm colour
         }
+    }
+    if (paused || m == M_RUN_LIVE) {
+        const int32_t h = paused ? 76 : 68;
+        // PAUSE <-> RESUME: the same button, so it stays and only grows or shrinks, and its
+        // new word fades in. Coming from the locked screen it is new: it fades in whole.
+        if (glide_now && (s_mode == M_RUN_LIVE || s_mode == M_PAUSED)) {
+            glide(s_primary, primary_h_cb, s_primary_h, h, TRANS_MS, 0);
+            fade_in(s_primary_lbl);
+        } else {
+            primary_h_cb(s_primary, h);
+            if (glide_now) fade_in(s_primary);
+        }
+    }
+    if (paused) breathe_start(glide_now ? TRANS_MS : 0);
+    if (glide_now) {
+        if (paused) {
+            fade_in(s_pause_line);  // the grey line takes over as the colour line fades
+            fade_in_after(s_resume_hint, TRANS_FADE_DELAY_MS * 2);
+        } else {
+            fade_out(s_pause_line);
+        }
+        if (paused) fade_in(s_secondary);
+        if (m == M_RUN_LIVE) fade_in(s_pair);
+        if (m == M_RUN_LOCKED) {
+            fade_in(s_unlock_hint);
+            fade_in(s_unlock_bar);
+        }
+        fade_in(s_hdr);  // "PAUSED" / "ready at ..." comes with the new state
     }
     for (size_t i = 0; i < CACHE_SLOTS; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
     s_hdr_color = s_banner_color = NO_COLOR;
     s_blink = -1;
+    if (starting) {
+        s_tide_h = 0;  // the first ui_update gives the real height; until then, nothing
+        glide_ex(s_tide, tide_rise_cb, 0, 1000, START_MS, 0, lv_anim_path_ease_out, NULL);
+        fade_out(s_chips);
+        fade_out(s_start);
+        fade_out(s_ghost_hi);
+        fade_out(s_ghost_lo);
+        if (had_chip) fade_out(s_chip_hl);
+        fade_in(s_hdr);
+        if (m == M_RUN_LOCKED) {  // where START was: only once it has gone
+            fade_in_after(s_unlock_hint, TRANS_FADE_MS * 3 / 4);
+            fade_in_after(s_unlock_bar, TRANS_FADE_MS * 3 / 4);
+        }
+    }
+    // Ready <-> dock face: a slow crossfade, as the screen dims (or a quick one back, on a
+    // touch: the screen is bright again at once).
+    if (dock && s_mode == M_READY) {
+        static lv_obj_t *const *const outs[] = {&s_digits, &s_id, &s_hdr, &s_ghost_hi, &s_ghost_lo, &s_chips, &s_start};
+        for (size_t i = 0; i < sizeof outs / sizeof outs[0]; i++) fade_out_ms(*outs[i], DOCK_FADE_MS / 2);
+        if (had_chip) fade_out_ms(s_chip_hl, DOCK_FADE_MS / 2);
+        fade_in_ms(s_dock_num, DOCK_FADE_MS, DOCK_FADE_MS / 8);  // overlapping: never a black frame
+        fade_in_ms(s_dock_batt, DOCK_FADE_MS, DOCK_FADE_MS / 4);
+        if (s_dock_level < H) fade_in_ms(s_dock_tide, DOCK_FADE_MS, 0);
+    } else if (ready && s_mode == M_DOCK) {
+        fade_out(s_dock_num);
+        fade_out(s_dock_batt);
+        if (s_dock_level < H) fade_out(s_dock_tide);
+        glide(s_digits, opa_cb, LV_OPA_TRANSP, LV_OPA_COVER, TRANS_FADE_MS, TRANS_FADE_DELAY_MS);
+        static lv_obj_t *const *const ins[] = {&s_id, &s_hdr, &s_ghost_hi, &s_ghost_lo, &s_chips, &s_start};
+        for (size_t i = 0; i < sizeof ins / sizeof ins[0]; i++) fade_in(*ins[i]);
+        s_chip_sel = -1;  // its outline fades in too, rather than popping up
+    }
+    if (flood) flood_start(FILL_RISE);
+    else if (drain) flood_start(FILL_DRAIN);
+    else if (sink) flood_start(FILL_SINK);
 }
 
 // The time, in the size that fits. Hours of two digits ("12h30") and the alarm's count
@@ -520,14 +1454,46 @@ static void set_time(mode_t m, const char *text)
     const int small = alarm || (strchr(text, 'h') != NULL && strlen(text) >= 5);
     const int tight = alarm && strlen(text) >= strlen(MINUS) + 5;  // "-10:00" and longer
     if (small != s_digits_small) {
+        // Same screen, the time just went from 59:59 to 1h00 (or back): the smaller face
+        // sits a little lower, so glide there instead of jumping. (Not on the ready screen,
+        // where the drum's own offset is in charge of the digits.)
+        const bool same_screen = s_digits_small >= 0 && m != M_READY;
         s_digits_small = small;
         lv_obj_set_style_text_font(s_digits, small ? &kt_digits_150 : &kt_digits_168, 0);
         const int32_t y = alarm ? 56 : (m == M_PAUSED ? 70 : m == M_READY ? 104 : 96) + (small ? 12 : 0);
         lv_obj_align(s_digits, LV_ALIGN_TOP_MID, 0, y);
+        // Pause <-> run: start from where the digits are on screen now and glide to the
+        // new place. Anything else moves them at once.
+        if ((s_glide_digits || same_screen) && s_digits_y >= 0 && s_digits_y + s_digits_ty != y) {
+            glide(s_digits, digits_ty_cb, s_digits_y + s_digits_ty - y, 0, TRANS_MS, 0);
+        } else {
+            lv_anim_delete(s_digits, digits_ty_cb);
+            digits_ty_cb(s_digits, 0);
+        }
+        s_digits_y = y;
     }
+    s_glide_digits = false;
     if (tight != s_alarm_tight) {
         s_alarm_tight = tight;
         lv_obj_set_style_text_letter_space(s_digits, tight ? -6 : alarm ? -3 : -2, 0);
+    }
+    // The digits are all one width, so the time only changes width when it gains or loses a
+    // character (10:00 -> 9:59, 59:59 -> 1h00, -9:59 -> -10:00). Centred, that would jump
+    // the whole time sideways by half a digit at once. Instead the new text starts with its
+    // right end where the old one was, so the seconds stay put as they change, and glides
+    // back to centre.
+    if (strcmp(s_cache[0], text) != 0) {
+        lv_point_t sz;
+        lv_text_get_size(&sz, text, lv_obj_get_style_text_font(s_digits, 0), lv_obj_get_style_text_letter_space(s_digits, 0),
+                         0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (s_digits_w >= 0 && sz.x != s_digits_w) {
+            // ...as far as the screen allows: a time that fills the width (-10:00 on the
+            // alarm) cannot move far without leaving it.
+            const int32_t room = LV_MAX(0, (W - sz.x) / 2 - 4);
+            const int32_t from = LV_CLAMP(-room, s_digits_tx + (s_digits_w - sz.x) / 2, room);
+            if (from != 0) glide(s_digits, digits_tx_cb, from, 0, RECENTRE_MS, 0);
+        }
+        s_digits_w = sz.x;
     }
     set_text(s_digits, 0, text);
 }
@@ -538,6 +1504,12 @@ void ui_create(const app_view_t *v)
 {
     s_mode = M_NONE;
     s_live_until = lv_tick_get();
+    s_digits_y = -1;  // fresh objects (also after a reset): nothing to glide from
+    s_digits_ty = s_digits_tx = s_digit_mix = s_tide_mix = s_primary_h = 0;
+    s_digits_w = -1;
+    s_glide_digits = false;
+    s_pick_open = false;
+    s_flooding = false;
     build(v);
     ui_update(v);
 }
@@ -545,6 +1517,12 @@ void ui_create(const app_view_t *v)
 void ui_update(const app_view_t *v)
 {
     if (!s_root) return;
+
+    // The picker belongs to the moment it was opened in: if the timer moves on (runs out,
+    // PWR pauses or dismisses), the screen goes dark, or nobody touches it, it closes.
+    if (s_pick_open && (v->state != s_pick_state || v->screen_off || lv_tick_get() - s_pick_touch >= PICK_IDLE_MS)) {
+        pick_close();
+    }
 
     const mode_t m = mode_for(v);
     if (m != s_mode) {
@@ -567,6 +1545,14 @@ void ui_update(const app_view_t *v)
         if (hi > val) kt_format_duration(hi, buf, sizeof buf);
         else buf[0] = 0;
         set_text(s_ghost_lo, 2, buf);
+        // A chip tap: the new time rolls in from the side it sits on (larger below).
+        if (s_roll_dir && s_ready_shown >= 0 && val != s_ready_shown) {
+            glide_ex(s_digits, digits_ty_cb, s_roll_dir * ROLL_PX, 0, ROLL_MS, 0, lv_anim_path_ease_out, NULL);
+            glide_ex(s_digits, opa_cb, LV_OPA_TRANSP, LV_OPA_COVER, ROLL_MS, 0, lv_anim_path_ease_out, NULL);
+        }
+        s_roll_dir = 0;
+        s_ready_shown = val;
+        chip_select(val);
         if (v->battery_empty) {
             snprintf(buf, sizeof buf, "EMPTY: PUT ON DOCK");
             hdr_color(C_WARN);
@@ -597,7 +1583,11 @@ void ui_update(const app_view_t *v)
             snprintf(buf, sizeof buf, "EMPTY: PUT ON DOCK");
             hdr_color(C_WARN);
         } else if (m == M_PAUSED) {
-            snprintf(buf, sizeof buf, "PAUSED");
+            // How long it has been paused, counting from the press, so a forgotten pause
+            // stands out: "PAUSED 0:07", "PAUSED 12:40", then "PAUSED 1h05".
+            const int32_t ps = v->paused_s;
+            if (ps < 3600) snprintf(buf, sizeof buf, "PAUSED %d:%02d", (int)(ps / 60), (int)(ps % 60));
+            else snprintf(buf, sizeof buf, "PAUSED %dh%02d", (int)(ps / 3600), (int)(ps / 60 % 60));
             hdr_color(s_accent);
         } else if (v->low_battery) {
             snprintf(buf, sizeof buf, "LOW BATTERY");
@@ -610,9 +1600,17 @@ void ui_update(const app_view_t *v)
             buf[0] = 0;
         }
         set_text(s_hdr, 3, buf);
-        const int32_t h = (1000 - v->progress_pm) * (H - HEADER_H) / 1000;
-        lv_obj_set_height(s_tide, h);
-        lv_obj_set_y(s_tide, H - h);
+        if (m == M_PAUSED) {  // what resuming would mean, moving later as the pause goes on
+            if (v->resume_valid) {
+                kt_format_clock(v->resume_hour, v->resume_min, v->clock_24h, t, sizeof t);
+                snprintf(buf, sizeof buf, "resume now, ready at %s", t);
+            } else {
+                buf[0] = 0;
+            }
+            set_text(s_resume_hint, 4, buf);
+        }
+        s_tide_h = (1000 - v->progress_pm) * (H - HEADER_H) / 1000;
+        tide_place();
         if (m == M_RUN_LOCKED) {
             const int lit = tick_before(lv_tick_get(), s_hint_until);
             if (lit != s_hint_lit) {
@@ -629,11 +1627,9 @@ void ui_update(const app_view_t *v)
         set_time(m, buf);
         set_text(s_hdr, 3, "DONE");
         hdr_color(0x000000);
-        // Gentle blink: full colour and a darker shade, twice a second.
-        const int phase = (int)((lv_tick_get() / 500) % 2);
-        if (phase != s_blink) {
-            s_blink = phase;
-            lv_obj_set_style_bg_color(s_root, phase ? lv_color_darken(lv_color_hex(s_accent), 60) : lv_color_hex(s_accent), 0);
+        if (!s_flooding && s_blink < 0) {  // the swell runs by itself from here
+            s_blink = 1;
+            swell_start();
         }
         break;
     }
@@ -647,6 +1643,7 @@ void ui_update(const app_view_t *v)
             snprintf(buf, sizeof buf, LV_SYMBOL_CHARGE " %d %%", v->power.battery_pct);
         }
         set_text(s_dock_batt, 4, buf);
+        dock_level(v->power.charge_done ? 100 : v->power.battery_pct);
         break;
     }
     case M_SETTINGS: {
@@ -656,6 +1653,25 @@ void ui_update(const app_view_t *v)
         set_text(s_hdr, 3, "SETTINGS");
         hdr_color(s_accent);
         for (int i = 0; i < APP_SET_COUNT; i++) set_text(s_set_val[i], 6 + i, app_setting_value((app_setting_t)i));
+        break;
+    }
+    case M_PICK: {
+        set_text(s_hdr, 3, pick_alarm() ? "SNOOZE" : "ADD TIME");
+        hdr_color(s_accent);
+        const int32_t row = pick_centre_row();
+        if (row != s_pick_centre) {
+            if (s_pick_centre >= 0) click_tick();  // a detent as each row crosses the band
+            s_pick_centre = row;
+        }
+        if (pick_alarm()) {
+            snprintf(buf, sizeof buf, "alarm quiet while you choose");
+        } else {
+            int32_t total = v->display_s + (row + 1) * 60;
+            if (total > KT_MAX_DURATION_S) total = KT_MAX_DURATION_S;
+            kt_format_duration(total, t, sizeof t);
+            snprintf(buf, sizeof buf, "new time %s", t);
+        }
+        set_text(s_pick_note, 4, buf);
         break;
     }
     default: break;

@@ -4,6 +4,8 @@
 //   wait MS                 advance virtual time (LVGL and the app run in 5 ms steps)
 //   tap X Y                 finger down 80 ms, up
 //   hold X Y MS             finger down for MS
+//   press X Y / release     finger down until "release" (for shots mid-gesture)
+//   move X Y MS             while pressed: slide the finger to X Y over MS
 //   drag X1 Y1 X2 Y2 MS     finger moves in a straight line
 //   key NAME                any sim control: pwr, pwr_long, boot, dock, reset, ...
 //   keys NAME NAME          two controls in the same controller tick
@@ -146,6 +148,18 @@ static void exec(char *cmd)
     } else if (!strcmp(op, "hold") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) {
         s_tx = a, s_ty = b, s_pressed = true;
         run_ms(c);
+        s_pressed = false;
+        run_ms(80);
+    } else if (!strcmp(op, "press") && sscanf(rest, "%d %d", &a, &b) == 2) {
+        s_tx = a, s_ty = b, s_pressed = true;  // stays down until "release" (shots mid-hold)
+    } else if (!strcmp(op, "move") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) {
+        const int x0 = s_tx, y0 = s_ty, steps = c / 10 > 0 ? c / 10 : 1;  // finger stays down
+        for (int i = 1; i <= steps; i++) {
+            s_tx = x0 + (a - x0) * i / steps;
+            s_ty = y0 + (b - y0) * i / steps;
+            run_ms(10);
+        }
+    } else if (!strcmp(op, "release")) {
         s_pressed = false;
         run_ms(80);
     } else if (!strcmp(op, "drag") && sscanf(rest, "%d %d %d %d %d", &a, &b, &c, &d, &e) == 5) {
