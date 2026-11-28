@@ -22,6 +22,7 @@ extern "C" {
 #define APP_RUN_DIM_AFTER_MS (30 * 1000)         // running: drop to the steady level
 #define APP_PAUSED_OFF_AFTER_MS (10 * 60 * 1000) // paused and untouched: screen off
 #define APP_POWER_OFF_AFTER_MS (45 * 60 * 1000)  // idle or paused off the dock: whole puck off
+#define APP_DOCK_SHIFT_PX 6                      // largest burn-in offset, also the fill's bleed
 
 #define APP_DEFAULT_READY_S (5 * 60)
 
@@ -62,6 +63,7 @@ typedef enum {
 // Everything the screen needs to draw one frame.
 typedef struct {
     kt_state_t state;
+    uint32_t run_id;          // changes on a new run or snooze, including two key events in one tick
     int32_t display_s;        // remaining (RUNNING/PAUSED), dial value (SETTING)
     int32_t ready_s;          // value shown on the ready screen
     int32_t progress_pm;      // 0..1000 elapsed

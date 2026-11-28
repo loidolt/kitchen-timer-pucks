@@ -139,6 +139,20 @@ No hardware needed. Covered by the host tests.
 
 From the [UX review](ui.md#ux-review).
 
+- [ ] On all four pucks, interrupt the dock fade by picking up the puck. Watch the number
+      and charge line for a flash or tear. Repeat after a reset. Compare the four at 12 %
+      in daylight and in a dark kitchen.
+- [ ] Flick MORE and touch ADD before the wheel settles. Read the held minute, slide off
+      once, then repeat and release on ADD. Compare the actual increment with the band.
+- [ ] While the alarm rises, land a finger on DISMISS and hold past 0.4 s. It must keep
+      ringing on lift. Repeat with a fresh press after 0.4 s. Try PWR during the rise and
+      look for a flash as the line reverses.
+- [ ] At 3 m, identify running, paused and done without touching the puck. Repeat the
+      paused check while another puck's banner occupies the header.
+- [ ] During a normal low-battery rundown, check that the empty notice lights a sleeping
+      panel in time to read it. On a second run, dock during the notice and check that
+      the puck stays on.
+
 - [ ] Docking: the ready screen fades into the dock face and the screen dims smoothly (no
       step). The line across the number sits at the battery level; the part below it is brighter.
 - [ ] Dock face at 12 %: is the number readable from 2 m in daylight, and not a glow in a

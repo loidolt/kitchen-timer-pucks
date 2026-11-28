@@ -56,7 +56,6 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 | Add-time picker | MORE on either screen above | flick or drag the wheel of minutes (1 to 120); it coasts and settles on a row, with a click per row. Tap a row to jump to it. ADD adds the amount in the band (over the alarm: snoozes that long); CANCEL adds nothing. Opens on the last amount added (10 min at first). Closes by itself after 10 s untouched, or when the timer changes state. Over the alarm the chime stops while it is open, and comes back on CANCEL, when it closes by itself, or 15 s after the last touch at most | pause / dismiss (closes it) |
 | Dock face | idle on the dock for 10 s (the ready screen fades down as the number fades up, 0.6 s) | any touch wakes (a quick fade back) | wakes only |
 | Off | idle 2 min off the dock, 5 min on it; paused 10 min | may wake (not guaranteed: the CPU sleeps) | wakes only |
-
 | Settings | BOOT long press on the ready screen | tap a row to toggle / cycle; DONE | closes |
 
 PWR long press (1.5 s) cancels a run or dismisses an alarm; on the ready screen it clears
@@ -82,6 +81,22 @@ bottom: the ready screen appears above it, the digits black while still under th
 and taps are ignored until it has gone (a second tap on DISMISS would otherwise land on
 START). A snooze drops it only to where the new run's tide begins, under the header, as
 the colour thins into the tide's tint.
+
+A press that begins in the first 0.4 s of an alarm stays ignored when the finger lifts.
+A finger already down on the previous screen must also lift before using alarm controls.
+PWR works throughout the rise. Dismissing or snoozing mid-rise takes over the line at
+its current height. Each new run and snooze locks immediately, including a PWR restart
+while the previous run's eight-second unlock would still have been active. A tap on
+the locked screen restores full brightness and lights the swipe hint.
+On the unlocked screen a finger still down counts as activity. PAUSE can be pressed
+near the old relock deadline and released after it. If time expires with the running
+picker open, the wheel closes and the normal alarm rise begins.
+
+On the picker, pressing ADD stops a coasting wheel at the minute currently in the band.
+Lifting on ADD confirms that amount. Sliding off leaves the picker open. Returning to
+the same run keeps its controls unlocked. Closing the picker by touch or tapping DONE
+in Settings absorbs a repeat tap within 24 px of the same point for 0.35 s, so it
+cannot hit the control behind the menu.
 
 The same idea runs through HOLD TO CANCEL: the fill has a lighter leading edge and the
 words turn black where it has reached.
@@ -148,6 +163,7 @@ switching itself off. Needs a valid clock.
 | HEAR OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
 
 Settings close after 30 s without a touch, or on any button.
+When the battery gauge has no reading, the information line shows the puck and clock status.
 
 ## Chimes (core/src/chime.c)
 
@@ -193,17 +209,26 @@ the timers to work.
 | Battery under 15 %, off the dock | header says LOW BATTERY (ready and running) |
 
 Brightness goes up at once (a touch, the alarm) and comes down over about half a second.
+The three-second empty-battery notice also appears in Settings and lights an idle or
+paused screen that was dark. On a sleeping puck the first touch or PWR press still only
+wakes it. Docking during the notice clears the warning and cancels the pending shutdown.
 
 Burn-in: the whole screen drifts by up to 2 px each minute (6 px on the dock face), never
 during the alarm or while someone is using it. The widest time ("−58:59") leaves about
 13 px to each edge.
 
 The tide (the tinted fill that sinks as time runs out) stays below the 50 px header.
+The fill extends past the edges of the glass so the burn-in shift carries the line and
+text together without uncovering a black strip along the side or bottom.
 
 The dock face shows the puck number in the puck's colour at 60 %, on a 12 % screen. The
 number is also the charge gauge: a faint tide fills from the bottom with the tide's thin
 line on top, at the number's foot when empty and at its top when full, and the part of
 the number under the line is in full colour. It only repaints when the level changes.
+The number, charge line and caption fade together. Picking up the puck during that
+fade reverses it from the current brightness mix. An unavailable percentage leaves
+the number in its dim colour and the caption reads "on dock". A saved "rang at" time
+still takes priority.
 
 ### Colours
 
@@ -239,12 +264,23 @@ the paused reminder, the banner in the header, the tide below the header, slide-
 cancelling a button, the lit unlock hint, the 0.4 s alarm touch guard, "rang at", the
 coloured dock face, and the wording of the status line and settings.
 
+The follow-up simulator pass covered all nine view modes, clock and battery loss,
+picker and alarm interruptions, and reset. The six preset positions, unlock hint,
+paused header, alarm reveal and 12 % dock brightness were retained for the board trial.
+
+<div class="shots" markdown>
+<figure markdown>
+![ADD held after catching the visible minute during a flick](img/sim/picker_caught.png)
+<figcaption>The picker holds the selected minute until release.</figcaption>
+</figure>
+</div>
+
 ## Differences from the mockup
 
 - The drum puts larger values **below** the big digits, so swiping up adds time (the
   mockup had them above).
-- Paused digits are solid grey, and the dock-face number is solid dim grey. LVGL can't
-  draw outlined text.
+- Paused digits are solid grey. The dock-face number uses the puck colour, with a
+  brighter portion below the charge line.
 - Chips set the time; START or PWR then runs it. One extra tap, but a floury fingertip on
   the wrong chip can't start a timer.
 - New screen: "Running, unlocked" (PAUSE, +1 MIN, +5 MIN).

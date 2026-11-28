@@ -107,6 +107,8 @@ unsigned kt_timer_handle(kt_timer_t *t, const kt_event_t *ev, int64_t now_ms)
         case KT_EV_BUTTON: return r | start(t, t->set_s, now_ms, true);
         case KT_EV_REPEAT_LAST: return r | start(t, t->last_s, now_ms, true);
         case KT_EV_BUTTON_LONG:
+            t->missed_ms = 0;  // the ready header still shows "rang at" while editing
+            return r | go_idle(t, now_ms);
         case KT_EV_CANCEL: return r | go_idle(t, now_ms);
         case KT_EV_TICK:
             if (now_ms - t->state_since_ms >= KT_SETTING_TIMEOUT_MS) return r | go_idle(t, now_ms);

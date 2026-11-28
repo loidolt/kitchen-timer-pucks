@@ -193,17 +193,19 @@ static void apply_result(unsigned r, int64_t now)
     }
 }
 
-static void handle(kt_event_type_t type, int32_t arg, int64_t now)
-{
-    const kt_state_t before = s_timer.state;
-    apply_result(kt_timer_event(&s_timer, type, arg, now), now);
-    if (s_timer.state == KT_STATE_PAUSED && before != KT_STATE_PAUSED) s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
-    if (type != KT_EV_TICK) cue_for(before, s_timer.state);  // only what a person did
-}
-
 static bool is_ready_state(kt_state_t s)
 {
     return s == KT_STATE_IDLE || s == KT_STATE_SETTING || s == KT_STATE_DISMISSED;
+}
+
+static void handle(kt_event_type_t type, int32_t arg, int64_t now)
+{
+    const kt_state_t before = s_timer.state;
+    const unsigned result = kt_timer_event(&s_timer, type, arg, now);
+    apply_result(result, now);
+    if (s_timer.state == KT_STATE_RUNNING && (is_ready_state(before) || (result & KT_R_ALARM_STOP))) s_view.run_id++;
+    if (s_timer.state == KT_STATE_PAUSED && before != KT_STATE_PAUSED) s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
+    if (type != KT_EV_TICK) cue_for(before, s_timer.state);  // only what a person did
 }
 
 int32_t app_ready_s(void)
@@ -305,7 +307,19 @@ static void build_view(int64_t now)
     s_view.low_battery = !s_view.power.vbus && s_view.power.battery_pct >= 0 &&
                          s_view.power.battery_pct < APP_LOW_BATTERY_PCT;
 
-    const screen_t sc = screen_policy(now, s_view.power.vbus);
+    // Start the notice only after a sustained low reading. Evaluate it before the screen
+    // policy is applied, so a sleeping puck can show the same three-second warning.
+    const bool critical = !s_view.power.vbus && (is_ready_state(s_timer.state) || paused) &&
+                          s_view.power.battery_mv > 0 && s_view.power.battery_mv < APP_CRITICAL_BATTERY_MV;
+    if (critical && !s_critical) s_critical_since = lv_tick_get();
+    s_critical = critical;
+    s_view.battery_empty = critical && lv_tick_get() - s_critical_since >= APP_CRITICAL_HOLD_MS;
+    screen_t sc = screen_policy(now, s_view.power.vbus);
+    if (s_view.battery_empty && !s_power_off_sent) {
+        if (!sc.on) sc.wake_only = true;
+        sc.on = true;
+        sc.brightness = 100;
+    }
     apply_screen(&sc);
     s_view.screen_off = !sc.on;
     s_view.dock_face = sc.dock_face && is_ready_state(s_timer.state);
@@ -314,7 +328,7 @@ static void build_view(int64_t now)
     // Burn-in: drift everything a little each minute, more on the long-lived dock face.
     // Never while someone is touching it, never during the alarm.
     const bool hold_still = now - s_last_interaction_ms < INTERACTION_ACTIVE_MS || s_timer.state == KT_STATE_ALARMING;
-    const int amp = s_view.dock_face ? 6 : 2;
+    const int amp = s_view.dock_face ? APP_DOCK_SHIFT_PX : 2;
     const int i = hold_still ? 0 : (int)((now / 60000) % 8);
     s_view.shift_x = k_shift[i][0] * amp;
     s_view.shift_y = k_shift[i][1] * amp;
@@ -455,15 +469,7 @@ static void tick_cb(lv_timer_t *t)
     // "Nearly empty" has to hold for a few seconds: one low reading under load (a chime,
     // a radio burst) is not it. Then the screen says so for a moment before going dark.
     const bool may_power_off = (is_ready_state(s_timer.state) || s_timer.state == KT_STATE_PAUSED) && !s_view.power.vbus;
-    const bool low_now = s_view.power.battery_mv > 0 && s_view.power.battery_mv < APP_CRITICAL_BATTERY_MV;
-    if (low_now && may_power_off) {
-        if (!s_critical) s_critical_since = lv_tick_get();
-        s_critical = true;
-    } else {
-        s_critical = false;
-    }
     const uint32_t low_for = s_critical ? lv_tick_get() - s_critical_since : 0;
-    s_view.battery_empty = low_for >= APP_CRITICAL_HOLD_MS;
     if (may_power_off && !s_power_off_sent &&
         (now - s_last_interaction_ms >= APP_POWER_OFF_AFTER_MS || low_for >= APP_CRITICAL_HOLD_MS + APP_CRITICAL_NOTICE_MS)) {
         s_power_off_sent = true;
@@ -566,6 +572,7 @@ const char *app_setting_value(app_setting_t which)
 void app_init(void)
 {
     const int64_t now = hal_now_ms();
+    s_view.run_id = 0;
     kt_saved_t snap;
     if (!hal_persist_load(PERSIST_KEY, &snap, sizeof snap) ||
         !kt_timer_restore(&s_timer, &snap, now, hal_time_valid())) {

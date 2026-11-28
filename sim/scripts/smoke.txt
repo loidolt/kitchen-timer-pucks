@@ -215,6 +215,8 @@ expect_missed 1
 key motion
 wait 300
 shot missed.bmp
+tap 100 321
+expect setting
 key pwr_long
 expect_missed 0
 expect idle
@@ -329,14 +331,19 @@ wait 500
 tap 297 257
 expect alarming
 shot picker_snooze.bmp
+expect_label SNOOZE
 tap 100 399
 expect alarming
+expect_label DISMISS
 tap 297 257
+expect_label SNOOZE
 wait 10500
 expect alarming
+expect_label DISMISS
 tap 297 257
 tap 270 399
 expect running
+expect_label swipe up to unlock
 expect_remaining 596 600
 key pwr_long
 expect idle
@@ -406,3 +413,130 @@ release
 expect running
 key pwr_long
 expect idle
+
+# Restart by PWR before the last unlock expires. Also queue cancel + restart in a single tick.
+tap 41 321
+key pwr
+drag 184 425 184 320 300
+key pwr_long
+key pwr
+tap 69 395
+expect_remaining 58 60
+expect_label swipe up to unlock
+drag 184 425 184 320 300
+keys pwr_long pwr
+tap 69 395
+expect_remaining 58 60
+expect_label swipe up to unlock
+key pwr_long
+
+# A contact beginning inside the alarm guard stays ignored even after a slow lift.
+key pwr
+wait 60180
+press 184 369
+wait 350
+release
+expect alarming
+drag 184 369 184 150 250
+expect alarming
+tap 184 369
+expect dismissed
+wait 700
+
+# DONE then a repeat at the same point cannot reach START. After the guard it works.
+key boot_long
+tap 184 408
+tap 184 408
+expect dismissed
+wait 400
+tap 184 408
+expect running
+key pwr_long
+
+# ADD catches a moving row on press. Its eventual scroll destination is 31 minutes.
+# With a five-minute run the band and preview settle together, then lifting confirms.
+tap 156 321
+key pwr
+drag 184 425 184 320 300
+tap 297 396
+drag 184 310 184 110 100
+press 267 397
+wait 180
+expect_label ADD TIME
+expect_label new time 23:00
+shot picker_caught.bmp
+release
+expect running
+expect_remaining 1377 1379
+tap 267 397
+expect_label PAUSE
+key pwr_long
+
+# Settings + clock loss, then a saved run restored with no RTC.
+key clock_unset
+key battery_unknown
+key boot_long
+expect_label PUCK 1  -  CLOCK NOT SET
+keys pwr boot
+expect running
+key reset
+expect paused
+expect_label RESUME
+key pwr_long
+key dock
+wait 12000
+expect_label on dock
+key motion
+key undock
+key clock_set
+key battery_ok
+
+# An empty notice reaches Settings and a previously dark screen. Docking during the
+# notice averts shutdown. The first touch on a sleeping puck still only wakes it.
+key boot_long
+key battery_low
+wait 6100
+expect_label EMPTY: PUT ON DOCK
+key dock
+expect_label SETTINGS
+key pwr
+key battery_ok
+key undock
+wait 121000
+key battery_low
+wait 6000
+expect_label EMPTY: PUT ON DOCK
+tap 184 399
+expect idle
+key dock
+key battery_ok
+
+# A press beginning before relock can finish after the old deadline.
+key pwr
+drag 184 425 184 320 300
+wait 7600
+press 184 320
+wait 450
+release
+expect paused
+key pwr_long
+
+# Over a nearly finished run, sliding off ADD keeps the picker open. If the timer
+# expires under the next press, lifting the same finger cannot snooze the new alarm.
+tap 41 321
+key pwr
+wait 55000
+drag 184 425 184 320 300
+tap 297 396
+press 270 399
+wait 150
+move 270 335 100
+release
+expect_label ADD TIME
+press 270 399
+wait 5000
+expect alarming
+release
+expect alarming
+expect_label DISMISS
+key pwr
