@@ -45,3 +45,21 @@ jobs:
 
       - name: Simulator smoke test (headless)
         run: ctest --test-dir build/sim --output-on-failure
+
+  firmware:
+    name: Firmware build (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [app, bringup]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same ESP-IDF release as the README and dependencies.lock.
+      - name: Build with ESP-IDF v5.5.6
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.6
+          target: esp32s3
+          path: firmware/${{ matrix.project }}
