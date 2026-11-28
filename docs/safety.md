@@ -9,10 +9,11 @@ Don't leave charging cells unattended until you have checked the
 ## Charging
 
 - Charge current is **100 mA** (0.5C for the 200 mAh cell). The firmware writes the charge
-  registers itself and reads each one back at every boot; if one does not stick it switches
-  charging off and logs `CHARGER NOT CONFIGURED` (the bring-up Info page then shows the PMIC
-  as failed). The Power page shows the value read back from the PMIC. It must say
-  `100 mA, 4200 mV` in white. If it is red, unplug the battery and do not charge it.
+  registers and verifies the charger is disabled before changing its settings. The enable bit is
+  read back again after configuration. On failure the log reports either verified OFF or state
+  UNKNOWN. The bring-up Power page must show both `100 mA, 4200 mV` and `Charge config: VERIFIED`
+  in white. An unknown state requires disconnecting the battery. The charger can operate before
+  firmware starts, so also check initial charge current in Phase 0.
 - XPowersLib's own charge setters are not used: the vendored copy's
   `setChargerTerminationCurr()` overwrites the charge current
   ([VENDORED.md](https://github.com/loidolt/kitchen-timer-pucks/blob/main/firmware/components/VENDORED.md)).

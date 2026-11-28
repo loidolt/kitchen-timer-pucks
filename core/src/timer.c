@@ -4,13 +4,11 @@
 
 #include "kt/alarm.h"
 
-#define DEFAULT_SET_S (5 * 60)
-
-static int32_t clamp_s(int32_t s)
+static int32_t clamp_s(int64_t s)
 {
     if (s < 0) return 0;
     if (s > KT_MAX_DURATION_S) return KT_MAX_DURATION_S;
-    return s;
+    return (int32_t)s;
 }
 
 static void enter(kt_timer_t *t, kt_state_t s, int64_t now_ms)
@@ -34,7 +32,7 @@ static unsigned start(kt_timer_t *t, int32_t secs, int64_t now_ms, bool remember
 
 static unsigned open_setter(kt_timer_t *t, int64_t now_ms)
 {
-    t->set_s = t->last_s > 0 ? t->last_s : DEFAULT_SET_S;
+    t->set_s = t->last_s > 0 ? t->last_s : KT_DEFAULT_DURATION_S;
     enter(t, KT_STATE_SETTING, now_ms);
     return KT_R_CHANGED;
 }
@@ -55,6 +53,11 @@ static int32_t capped_add_ms(int32_t left_ms, int32_t secs)
     const int64_t max = (int64_t)KT_MAX_DURATION_S * 1000;
     if (left > max) left = max;
     return (int32_t)left;
+}
+
+static int32_t extended_total(int32_t total, int32_t added)
+{
+    return total > INT32_MAX - added ? INT32_MAX : total + added;
 }
 
 void kt_timer_init(kt_timer_t *t, int32_t last_s, int64_t now_ms)
@@ -99,7 +102,7 @@ unsigned kt_timer_handle(kt_timer_t *t, const kt_event_t *ev, int64_t now_ms)
             t->state_since_ms = now_ms;
             return r | KT_R_CHANGED;
         case KT_EV_ADJUST:
-            t->set_s = clamp_s(t->set_s + ev->arg);
+            t->set_s = clamp_s((int64_t)t->set_s + ev->arg);
             t->state_since_ms = now_ms;
             return r | KT_R_CHANGED;
         case KT_EV_START:
@@ -126,7 +129,7 @@ unsigned kt_timer_handle(kt_timer_t *t, const kt_event_t *ev, int64_t now_ms)
         case KT_EV_ADD_TIME: {
             if (ev->arg <= 0) return r | KT_R_IGNORED;
             const int32_t left = capped_add_ms((int32_t)(t->end_ms - now_ms), ev->arg);
-            t->total_ms += left - (int32_t)(t->end_ms - now_ms);
+            t->total_ms = extended_total(t->total_ms, left - (int32_t)(t->end_ms - now_ms));
             t->end_ms = now_ms + left;
             return r | KT_R_CHANGED | KT_R_PERSIST;
         }
@@ -147,7 +150,7 @@ unsigned kt_timer_handle(kt_timer_t *t, const kt_event_t *ev, int64_t now_ms)
         case KT_EV_ADD_TIME: {
             if (ev->arg <= 0) return r | KT_R_IGNORED;
             const int32_t left = capped_add_ms(t->remaining_ms, ev->arg);
-            t->total_ms += left - t->remaining_ms;
+            t->total_ms = extended_total(t->total_ms, left - t->remaining_ms);
             t->remaining_ms = left;
             return r | KT_R_CHANGED | KT_R_PERSIST;
         }
@@ -272,11 +275,12 @@ static uint32_t saved_checksum(const kt_saved_t *s)
     return fnv1a(s, offsetof(kt_saved_t, checksum));
 }
 
-void kt_timer_save(const kt_timer_t *t, int64_t now_ms, kt_saved_t *out)
+void kt_timer_save_with_clock(const kt_timer_t *t, int64_t now_ms, bool clock_valid, kt_saved_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->version = KT_SAVED_VERSION;
     out->state = (uint8_t)t->state;
+    out->clock_unknown = !clock_valid;
     out->last_s = t->last_s;
     out->end_ms = t->end_ms;
     out->remaining_ms = t->remaining_ms;
@@ -296,7 +300,7 @@ static bool saved_is_sane(const kt_saved_t *s)
     if (s->state > KT_STATE_DISMISSED) return false;
     if (s->last_s < 0 || s->last_s > KT_MAX_DURATION_S) return false;
     if (s->remaining_ms < 0 || s->remaining_ms > max_ms) return false;
-    if (s->total_ms < 0 || s->total_ms > 2 * max_ms) return false;
+    if (s->total_ms < 0) return false;
     if (s->remaining_at_save_ms < 0 || s->remaining_at_save_ms > max_ms) return false;
     return true;
 }
@@ -309,6 +313,9 @@ bool kt_timer_restore(kt_timer_t *t, const kt_saved_t *in, int64_t now_ms, bool 
     }
     kt_timer_init(t, in->last_s, now_ms);
     t->total_ms = in->total_ms;
+    // PCF85063 has one-second resolution. A larger rollback invalidates absolute deadlines.
+    if (in->clock_unknown || (now_ms < in->saved_at_ms &&
+        (uint64_t)in->saved_at_ms - (uint64_t)now_ms >= 1000)) time_valid = false;
     t->missed_ms = time_valid ? in->missed_ms : 0;  // a time of day needs a clock
 
     switch ((kt_state_t)in->state) {
@@ -320,7 +327,7 @@ bool kt_timer_restore(kt_timer_t *t, const kt_saved_t *in, int64_t now_ms, bool 
     case KT_STATE_RUNNING: {
         const int64_t left = in->end_ms - now_ms;
         const int64_t max_ms = (int64_t)KT_MAX_DURATION_S * 1000;
-        if (!time_valid || left > max_ms) {
+        if (!time_valid || left > max_ms + 999) {
             // Clock lost or nonsense (went backwards): freeze at last known value.
             t->remaining_ms = in->remaining_at_save_ms;
             enter(t, KT_STATE_PAUSED, now_ms);
@@ -328,7 +335,7 @@ bool kt_timer_restore(kt_timer_t *t, const kt_saved_t *in, int64_t now_ms, bool 
             t->alarm_start_ms = in->end_ms;
             enter(t, KT_STATE_ALARMING, now_ms);
         } else {
-            t->end_ms = in->end_ms;
+            t->end_ms = left > max_ms ? now_ms + max_ms : in->end_ms;
             enter(t, KT_STATE_RUNNING, now_ms);
         }
         break;

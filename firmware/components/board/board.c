@@ -34,9 +34,9 @@ static esp_err_t expander_init(void)
     s_exp = bsp_io_expander_init();
     ESP_RETURN_ON_FALSE(s_exp, ESP_FAIL, TAG, "TCA9554 not found");
 
-    // Output register powers up as 0xFF, so setting direction after level is glitch-free.
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(s_exp, EXIO_OUTPUTS, 1), TAG, "level");
+    // TCA9554 output latches reset high. The expander API requires output direction first.
     ESP_RETURN_ON_ERROR(esp_io_expander_set_dir(s_exp, EXIO_OUTPUTS, IO_EXPANDER_OUTPUT), TAG, "dir out");
+    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(s_exp, EXIO_OUTPUTS, 1), TAG, "level");
     ESP_RETURN_ON_ERROR(esp_io_expander_set_dir(s_exp, EXIO_INPUTS, IO_EXPANDER_INPUT), TAG, "dir in");
 
     // Hardware reset of panel and touch, as Waveshare's demos do: low, then high.

@@ -27,6 +27,11 @@ int64_t hal_now_ms(void);
 // "ready at" while false.
 bool hal_time_valid(void);
 
+// Hold the RTC before persisting a rebased snapshot. Finish every attempt,
+// stepping wall time only if the hold and snapshot commit both succeeded.
+bool hal_clock_hold(int64_t delta_ms);
+bool hal_clock_finish(int64_t delta_ms, bool snapshot_committed);
+
 // Local time-of-day for a UTC instant (applies the configured time zone and DST).
 void hal_local_hm(int64_t utc_ms, int *hour, int *minute);
 
@@ -44,23 +49,29 @@ typedef enum {
     HAL_IN_FACE_DOWN,     // lying screen-down (flip gesture)
     HAL_IN_FACE_UP,
     HAL_IN_ROTATION,      // arg = hal_rotation_t the UI should use
-    HAL_IN_TIME_JUMP,     // wall clock stepped; arg = delta in seconds
+    HAL_IN_TIME_JUMP,     // proposed wall clock correction, arg = signed milliseconds
     HAL_IN_BATTERY,       // battery/charge status changed; re-read hal_power_get()
     HAL_IN_PEER,          // another puck: arg = +id alarm going, -id alarm stopped
 } hal_input_type_t;
 
 typedef struct {
     hal_input_type_t type;
-    int32_t arg;
+    int64_t arg;
+    int64_t at_ms;        // wall time of detection in the current epoch, or zero for immediate
 } hal_input_t;
 
-// Non-blocking. Returns false when the queue is empty.
+// Run periodic board work once per controller tick, outside queue draining.
+void hal_service(void);
+
+// Returns false when the queue is empty.
 bool hal_input_poll(hal_input_t *out);
 
 // ---- Power ------------------------------------------------------------------------
 
 typedef struct {
+    bool valid;          // successful PMIC status read
     bool vbus;           // on the dock / USB
+    bool charger_fault;  // charger configuration unverified or PMIC unavailable
     bool charging;
     bool charge_done;
     bool battery_present;
@@ -80,7 +91,7 @@ typedef enum {
 void hal_set_activity(hal_activity_t a);
 
 // Turn the whole puck off (AXP2101). Never called while a timer is running or alarming.
-void hal_power_off(void);
+bool hal_power_off(void);
 
 // ---- Display ----------------------------------------------------------------------
 
@@ -98,7 +109,6 @@ typedef kt_note_t hal_note_t;
 // copied. Called from the UI thread; playback runs elsewhere.
 void hal_audio_play(const hal_note_t *notes, size_t count, int volume);
 void hal_audio_stop(void);
-bool hal_audio_busy(void);
 
 // ---- Persistence ------------------------------------------------------------------
 

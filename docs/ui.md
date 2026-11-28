@@ -162,6 +162,9 @@ switching itself off. Needs a valid clock.
 | ROTATE SCREEN | ON / OFF | flips the screen when held upside down (verify on hardware) |
 | HEAR OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
 
+A failed timer or settings write shows CHANGES NOT SAVED. The puck retries every five seconds.
+A normal idle shutdown waits for a successful save. Critical battery shutdown still takes priority.
+
 Settings close after 30 s without a touch, or on any button.
 When the battery gauge has no reading, the information line shows the puck and clock status.
 

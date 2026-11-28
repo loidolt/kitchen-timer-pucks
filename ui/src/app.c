@@ -17,6 +17,9 @@ static kt_timer_t s_timer;
 static lv_timer_t *s_tick;
 static app_view_t s_view;
 static int64_t s_last_save_ms;
+static bool s_timer_dirty, s_settings_dirty;
+static uint32_t s_timer_attempt, s_settings_attempt;
+#define SAVE_RETRY_MS 5000
 static int64_t s_last_interaction_ms;
 static int64_t s_next_chime_ms;
 static int64_t s_next_pause_remind_ms;
@@ -174,9 +177,10 @@ static void run_alarm_sound(int64_t now)
 static void save(int64_t now)
 {
     kt_saved_t snap;
-    kt_timer_save(&s_timer, now, &snap);
-    hal_persist_save(PERSIST_KEY, &snap, sizeof snap);
-    s_last_save_ms = now;
+    kt_timer_save_with_clock(&s_timer, now, hal_time_valid(), &snap);
+    s_timer_attempt = lv_tick_get();
+    s_timer_dirty = !hal_persist_save(PERSIST_KEY, &snap, sizeof snap);
+    if (!s_timer_dirty) s_last_save_ms = now;
 }
 
 static void apply_result(unsigned r, int64_t now)
@@ -211,7 +215,7 @@ static void handle(kt_event_type_t type, int32_t arg, int64_t now)
 int32_t app_ready_s(void)
 {
     if (s_timer.state == KT_STATE_SETTING) return s_timer.set_s;
-    return s_timer.last_s > 0 ? s_timer.last_s : APP_DEFAULT_READY_S;
+    return s_timer.last_s > 0 ? s_timer.last_s : KT_DEFAULT_DURATION_S;
 }
 
 // ---- Screen policy ----------------------------------------------------------------
@@ -293,6 +297,7 @@ static void build_view(int64_t now)
     s_view.puck = hal_puck_config();
     s_view.clock_24h = s_set.clock_24h;
     s_view.settings_open = s_settings_open;
+    s_view.save_failed = s_timer_dirty || s_settings_dirty;
     s_view.settings = s_set;
     s_view.time_valid = hal_time_valid();
     s_view.missed_valid = s_timer.missed_ms != 0 && is_ready_state(s_timer.state) && hal_time_valid();
@@ -309,7 +314,7 @@ static void build_view(int64_t now)
 
     // Start the notice only after a sustained low reading. Evaluate it before the screen
     // policy is applied, so a sleeping puck can show the same three-second warning.
-    const bool critical = !s_view.power.vbus && (is_ready_state(s_timer.state) || paused) &&
+    const bool critical = s_view.power.valid && !s_view.power.vbus && (is_ready_state(s_timer.state) || paused) &&
                           s_view.power.battery_mv > 0 && s_view.power.battery_mv < APP_CRITICAL_BATTERY_MV;
     if (critical && !s_critical) s_critical_since = lv_tick_get();
     s_critical = critical;
@@ -345,12 +350,17 @@ static void settings_save(void);
 static void handle_input(const hal_input_t *in, int64_t now)
 {
     const bool asleep = !s_display_on || s_view.dock_face || s_view.wake_only;
+    // A queued physical press belongs to the state at detection. Never use an
+    // old press to dismiss an alarm (or cancel a newer run) already shown.
+    bool button = in->type == HAL_IN_PWR_SHORT || in->type == HAL_IN_PWR_LONG ||
+                  in->type == HAL_IN_BOOT_SHORT || in->type == HAL_IN_BOOT_LONG;
+    if (button && now < (s_timer.state == KT_STATE_ALARMING ? s_timer.alarm_start_ms : s_timer.state_since_ms)) return;
     if (s_settings_open) {
         // Any button closes settings; nothing else happens.
         if (in->type == HAL_IN_PWR_SHORT || in->type == HAL_IN_PWR_LONG || in->type == HAL_IN_BOOT_SHORT ||
             in->type == HAL_IN_BOOT_LONG) {
             s_settings_open = false;
-            settings_save();
+            if (s_settings_dirty) settings_save();
             interacted(now);
             return;
         }
@@ -360,7 +370,7 @@ static void handle_input(const hal_input_t *in, int64_t now)
         if (!asleep && is_ready_state(s_timer.state)) s_settings_open = true;
         break;
     case HAL_IN_PEER: {
-        const int id = abs(in->arg);
+        const int id = abs((int)in->arg);
         if (id < 1 || id > 4 || id == hal_puck_config()->id) break;
         peer_t *p = &s_peer[id];
         if (in->arg > 0) {
@@ -397,10 +407,19 @@ static void handle_input(const hal_input_t *in, int64_t now)
         }
         break;
     case HAL_IN_TIME_JUMP: {
-        // Clock corrected (SNTP): shift every stored wall-clock time so remaining time and
-        // all timeouts stay put. tick_cb() re-reads the clock after this event.
-        const int64_t d = (int64_t)in->arg * 1000;
-        kt_timer_time_jump(&s_timer, d);
+        const int64_t d = in->arg;
+        kt_timer_t rebased = s_timer;
+        kt_timer_time_jump(&rebased, d);
+        kt_saved_t snap;
+        kt_timer_save(&rebased, now + d, &snap);
+        bool committed = hal_clock_hold(d) && hal_persist_save(PERSIST_KEY, &snap, sizeof snap);
+        if (!hal_clock_finish(d, committed)) {
+            save(hal_now_ms());  // Refresh the fallback in the unchanged epoch.
+            break;
+        }
+        s_timer = rebased;
+        s_timer_dirty = false;
+        s_last_save_ms = now + d;
         s_last_interaction_ms += d;
         s_next_chime_ms += d;
         s_next_pause_remind_ms += d;
@@ -410,7 +429,6 @@ static void handle_input(const hal_input_t *in, int64_t now)
             s_peer[id].last_ms += d;
             s_peer[id].next_chime_ms += d;
         }
-        save(hal_now_ms());  // the clock has already been stepped
         break;
     }
     default: break;
@@ -423,26 +441,37 @@ static void handle_input(const hal_input_t *in, int64_t now)
     case HAL_IN_MOTION:
     case HAL_IN_DOCKED:
     case HAL_IN_UNDOCKED:
-    case HAL_IN_FACE_UP: interacted(now); break;
+    case HAL_IN_FACE_UP:
+        interacted(now);
+        if (asleep) {
+            // Commit the wake before consuming another queued physical press.
+            build_view(now);
+        }
+        break;
     default: break;
+    }
+}
+
+static void process_inputs(void)
+{
+    hal_input_t in;
+    while (hal_input_poll(&in)) {
+        handle_input(&in, in.at_ms && in.type != HAL_IN_TIME_JUMP ? in.at_ms : hal_now_ms());
     }
 }
 
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
+    process_inputs();  // deliver queued physical controls before periodic I/O
+    hal_service();
+    process_inputs();  // also consume events detected during service
     int64_t now = hal_now_ms();
-
-    hal_input_t in;
-    while (hal_input_poll(&in)) {
-        handle_input(&in, now);
-        // The clock was stepped as this event was delivered and the stored times have
-        // just been shifted: everything after it in the queue must see the new clock.
-        if (in.type == HAL_IN_TIME_JUMP) now = hal_now_ms();
-    }
     handle(KT_EV_TICK, 0, now);
 
-    if (s_timer.state == KT_STATE_RUNNING && now - s_last_save_ms >= RUNNING_SAVE_EVERY_MS) save(now);
+    if (s_timer_dirty ? lv_tick_get() - s_timer_attempt >= SAVE_RETRY_MS :
+        s_timer.state == KT_STATE_RUNNING && now - s_last_save_ms >= RUNNING_SAVE_EVERY_MS) save(now);
+    if (s_settings_dirty && lv_tick_get() - s_settings_attempt >= SAVE_RETRY_MS) settings_save();
     run_alarm_sound(now);
     run_paused_reminder(now);
     run_peer_sound(now);
@@ -452,7 +481,7 @@ static void tick_cb(lv_timer_t *t)
     }
     if (s_settings_open && (now - s_last_interaction_ms > APP_SETTINGS_CLOSE_AFTER_MS || !is_ready_state(s_timer.state))) {
         s_settings_open = false;
-        settings_save();
+        if (s_settings_dirty) settings_save();
     }
 
     const bool interacting = now - s_last_interaction_ms < INTERACTION_ACTIVE_MS;
@@ -468,12 +497,11 @@ static void tick_cb(lv_timer_t *t)
     // be: its remaining time is saved and comes back paused.
     // "Nearly empty" has to hold for a few seconds: one low reading under load (a chime,
     // a radio burst) is not it. Then the screen says so for a moment before going dark.
-    const bool may_power_off = (is_ready_state(s_timer.state) || s_timer.state == KT_STATE_PAUSED) && !s_view.power.vbus;
+    const bool may_power_off = (is_ready_state(s_timer.state) || s_timer.state == KT_STATE_PAUSED) && s_view.power.valid && !s_view.power.vbus;
     const uint32_t low_for = s_critical ? lv_tick_get() - s_critical_since : 0;
     if (may_power_off && !s_power_off_sent &&
-        (now - s_last_interaction_ms >= APP_POWER_OFF_AFTER_MS || low_for >= APP_CRITICAL_HOLD_MS + APP_CRITICAL_NOTICE_MS)) {
-        s_power_off_sent = true;
-        hal_power_off();
+        ((!s_timer_dirty && !s_settings_dirty && now - s_last_interaction_ms >= APP_POWER_OFF_AFTER_MS) || low_for >= APP_CRITICAL_HOLD_MS + APP_CRITICAL_NOTICE_MS)) {
+        s_power_off_sent = hal_power_off();
     }
 
     // Nothing to draw while the screen is off: run the controller at 4 Hz.
@@ -513,8 +541,8 @@ static void settings_load(void)
 
 static void settings_save(void)
 {
-    hal_persist_save(SETTINGS_KEY, &s_set, sizeof s_set);
-    settings_apply();
+    s_settings_attempt = lv_tick_get();
+    s_settings_dirty = !hal_persist_save(SETTINGS_KEY, &s_set, sizeof s_set);
 }
 
 void app_settings_open(void)
@@ -527,7 +555,7 @@ void app_settings_open(void)
 void app_settings_close(void)
 {
     s_settings_open = false;
-    settings_save();
+    if (s_settings_dirty) settings_save();
     app_wake();
 }
 
@@ -544,6 +572,7 @@ void app_settings_cycle(app_setting_t which)
         break;
     default: return;
     }
+    settings_apply();
     settings_save();
     app_wake();
 }
@@ -572,12 +601,19 @@ const char *app_setting_value(app_setting_t which)
 void app_init(void)
 {
     const int64_t now = hal_now_ms();
-    s_view.run_id = 0;
+    memset(&s_view, 0, sizeof s_view);
+    s_timer_dirty = s_settings_dirty = false;
     kt_saved_t snap;
-    if (!hal_persist_load(PERSIST_KEY, &snap, sizeof snap) ||
-        !kt_timer_restore(&s_timer, &snap, now, hal_time_valid())) {
+    bool loaded = hal_persist_load(PERSIST_KEY, &snap, sizeof snap);
+    // Earlier firmware saved unprovisioned clocks near 1970 without marking
+    // their epoch. The board accepts RTC dates from 2025 onward.
+    bool trusted = loaded && hal_time_valid() && snap.saved_at_ms >= 1735689600000LL;
+    if (!loaded || !kt_timer_restore(&s_timer, &snap, now, trusted)) {
         kt_timer_init(&s_timer, 0, now);
     }
+    // Once fallback recovery has paused a run, persist that decision even if
+    // the clock becomes valid again before the user resumes it.
+    if (s_timer.state == KT_STATE_PAUSED && snap.state == KT_STATE_RUNNING) save(now);
     if (s_timer.state == KT_STATE_ALARMING) s_next_chime_ms = s_next_announce_ms = now;
     s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
     s_last_save_ms = now;

@@ -35,10 +35,13 @@ port's 5 ms periodic timer, which would wake the chip 200 times a second.
 - The RTC (PCF85063) holds UTC and keeps running while the puck is off, powered from the
   battery through the AXP2101. Boot loads it into the system clock.
 - Docked with Wi-Fi provisioned: 5 s after boot, then every 6 h, the puck joins Wi-Fi, asks
-  `pool.ntp.org`, writes the RTC and turns Wi-Fi off again (about 5–10 s). On failure it
+  `pool.ntp.org`, updates the RTC and releases its Wi-Fi lease. Docked peer listening keeps the radio on. On failure it
   retries every 10 min while docked. Lifting the puck mid-sync abandons it.
 - The clock step is applied on the UI thread, in the same tick that shifts the timers'
-  stored end times, so a correction never changes the time left or fires an alarm.
+  stored end times in milliseconds. Firmware holds the RTC stopped until the rebased timer is
+  committed and the new calendar reads back correctly. After an interrupted update, a stopped
+  RTC restores a running timer paused at its last saved remainder. A completed update restores
+  the running deadline. A failed RTC write schedules another sync.
 - The time zone (POSIX TZ string, DST included) comes from provisioning. Until a puck
   has synced or its RTC was set, "ready at" stays hidden.
 

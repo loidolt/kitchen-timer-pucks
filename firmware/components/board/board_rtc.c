@@ -4,6 +4,8 @@
 // PCF85063Constants.h. Seconds register bit 7 is the oscillator-stop flag (OS): set
 // when the clock stopped (battery removed), meaning the time cannot be trusted.
 
+#include <string.h>
+
 #include "board.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -57,11 +59,8 @@ esp_err_t board_rtc_init(void)
 
     uint8_t reg = REG_CTRL1, ctrl1 = 0;
     ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_dev, &reg, 1, &ctrl1, 1, 50), TAG, "read ctrl1");
-    // Make sure the clock runs in 24 h mode.
-    if (ctrl1 & (CTRL1_STOP | CTRL1_12H)) {
-        const uint8_t buf[2] = {REG_CTRL1, (uint8_t)(ctrl1 & ~(CTRL1_STOP | CTRL1_12H))};
-        ESP_RETURN_ON_ERROR(i2c_master_transmit(s_dev, buf, 2, 50), TAG, "write ctrl1");
-    }
+    // STOP is also the durable marker for an interrupted RTC/timer update.
+    // Only a successful clock set may clear it or change the hour encoding.
     s_ok = true;
     int64_t t;
     const bool valid = board_rtc_get(&t);
@@ -73,8 +72,15 @@ bool board_rtc_get(int64_t *utc_s)
 {
     *utc_s = 0;
     if (!s_ok) return false;
-    uint8_t reg = REG_SECONDS, b[7];
-    if (i2c_master_transmit_receive(s_dev, &reg, 1, b, sizeof b, 50) != ESP_OK) return false;
+    uint8_t reg = REG_CTRL1, registers[11];
+    uint8_t *b = registers + REG_SECONDS;
+    if (i2c_master_transmit_receive(s_dev, &reg, 1, registers, sizeof registers, 50) != ESP_OK) return false;
+    if (registers[0] & (CTRL1_STOP | CTRL1_12H) || b[0] & SECONDS_OS) return false;
+    const uint8_t masks[] = {0x7f, 0x7f, 0x3f, 0x3f, 0x07, 0x1f, 0xff};
+    for (size_t i = 0; i < sizeof masks; i++) {
+        uint8_t v = b[i] & masks[i];
+        if ((v & 15) > 9 || (v >> 4) > 9) return false;
+    }
 
     const int sec = bcd2bin(b[0] & 0x7F);
     const int min = bcd2bin(b[1] & 0x7F);
@@ -83,9 +89,31 @@ bool board_rtc_get(int64_t *utc_s)
     const int month = bcd2bin(b[5] & 0x1F);
     const int year = 2000 + bcd2bin(b[6]);
 
+    if (year < 2025 || sec > 59 || min > 59 || hour > 23 || month < 1 || month > 12 ||
+        day < 1 || (b[4] & 7) > 6) return false;
+    static const int month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (day > month_days[month - 1] + (month == 2 && year % 4 == 0)) return false;
     *utc_s = days_from_civil(year, month, day) * 86400 + hour * 3600 + min * 60 + sec;
-    // Anything before 2025 means the RTC was never set.
-    return !(b[0] & SECONDS_OS) && year >= 2025;
+    return true;
+}
+
+static esp_err_t set_stopped(bool stopped)
+{
+    uint8_t reg = REG_CTRL1, control;
+    if (!s_ok) return ESP_ERR_INVALID_STATE;
+    ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_dev, &reg, 1, &control, 1, 50), TAG, "control");
+    const uint8_t value = (control & ~(CTRL1_STOP | CTRL1_12H)) | (stopped ? CTRL1_STOP : 0);
+    if (value != control) {
+        const uint8_t buf[] = {REG_CTRL1, value};
+        ESP_RETURN_ON_ERROR(i2c_master_transmit(s_dev, buf, sizeof buf, 50), TAG, "write control");
+    }
+    ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_dev, &reg, 1, &control, 1, 50), TAG, "verify control");
+    return (control & (CTRL1_STOP | CTRL1_12H)) == (value & (CTRL1_STOP | CTRL1_12H)) ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
+esp_err_t board_rtc_hold(void)
+{
+    return set_stopped(true);
 }
 
 esp_err_t board_rtc_set(int64_t utc_s)
@@ -99,7 +127,7 @@ esp_err_t board_rtc_set(int64_t utc_s)
     }
     int y, m, d;
     civil_from_days(days, &y, &m, &d);
-    if (y < 2000 || y > 2099) return ESP_ERR_INVALID_ARG;
+    if (y < 2025 || y > 2099) return ESP_ERR_INVALID_ARG;
     const int weekday = (int)((days + 4) % 7);  // 1970-01-01 was a Thursday
     const uint8_t buf[8] = {
         REG_SECONDS,
@@ -111,5 +139,10 @@ esp_err_t board_rtc_set(int64_t utc_s)
         bin2bcd(m),
         bin2bcd(y - 2000),
     };
-    return i2c_master_transmit(s_dev, buf, sizeof buf, 50);
+    ESP_RETURN_ON_ERROR(board_rtc_hold(), TAG, "stop before writing calendar");
+    ESP_RETURN_ON_ERROR(i2c_master_transmit(s_dev, buf, sizeof buf, 50), TAG, "write calendar");
+    uint8_t readback[7];
+    ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(s_dev, buf, 1, readback, sizeof readback, 50), TAG, "verify calendar");
+    if (memcmp(buf + 1, readback, sizeof readback) != 0) return ESP_ERR_INVALID_RESPONSE;
+    return set_stopped(false);
 }

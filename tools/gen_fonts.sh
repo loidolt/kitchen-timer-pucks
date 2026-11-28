@@ -15,10 +15,10 @@ ASCII="0x20-0x7E"
 
 gen() {  # name size ttf ranges [fallback]
     local name=$1 size=$2 ttf=$3 ranges=$4 fallback=${5:-}
-    local extra=()
-    [[ -n $fallback ]] && extra=(--lv-fallback "$fallback")
+    set --
+    if [[ -n $fallback ]]; then set -- --lv-fallback "$fallback"; fi
     $CONV --font "$SRC/$ttf" -r "$ranges" --size "$size" --bpp 4 --no-compress --format lvgl \
-          --lv-font-name "$name" "${extra[@]}" -o "$OUT/$name.c"
+          --lv-font-name "$name" "$@" -o "$OUT/$name.c"
     # LVGL 9 include path, same for firmware (ESP-IDF component) and simulator.
     sed -i.bak -E 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|; s|#include "lvgl.h"|#include "lvgl.h"|' "$OUT/$name.c"
     rm -f "$OUT/$name.c.bak"

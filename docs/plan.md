@@ -1,6 +1,6 @@
 # Design: kitchen timer pucks
 
-Status: Phases 0–4 coded, built and simulator-tested; hardware testing in progress (see the
+Status: Phases 0–4 coded, built and simulator-tested; awaiting hardware testing (see the
 [test checklist](hardware-test.md)).
 
 ## Decisions so far
@@ -11,16 +11,16 @@ Status: Phases 0–4 coded, built and simulator-tested; hardware testing in prog
 | Wake | **No bodge wire.** Poll the TCA9554 over I2C from light sleep. Long idle off the dock → AXP2101 power-off | Expander INT isn't routed. See "Power model" |
 | Battery | 200 mAh, **charge at 100 mA** (0.5C), 4.2 V termination, battery-temp sensing off (no NTC on board) | 0.5C is a conservative rate for a small LiPo with no temperature sensing |
 | Clock | Wi-Fi + SNTP while docked. POSIX TZ string in NVS (DST automatic). PCF85063 keeps time across resets and power-off | No manual clock setting on the device |
-| Max timer | 24 h. Under 1 h shows `M:SS`, 1 h and over shows `H:MM`, minutes rounded up (no seconds ring: dropped with the Big Type design) | Covers any kitchen task; seconds matter only under 1 h |
+| Max timer | 24 h. Under 1 h shows `M:SS`, 1 h and over shows `HhMM`, minutes rounded up (no seconds ring: dropped with the Big Type design) | Covers any kitchen task; seconds matter only under 1 h |
 | Toolchain | ESP-IDF **v5.5.x**, LVGL **9.x** (same pinned version in firmware and simulator), C11. C++ only inside the AXP2101 adapter (XPowersLib) | Waveshare examples and BSP target IDF 5.5 |
-| Board support | Use `waveshare/esp32_s3_touch_amoled_1_8` BSP for I2C, display and touch init. Our own HAL sits on top | Proven init sequence and the CST820 X-gap quirk come for free |
+| Board support | Use `waveshare/esp32_s3_touch_amoled_1_8` BSP for I2C, display and touch init. Our own HAL sits on top | Uses the V2 panel sequence and CST820 X-gap from the BSP |
 | Orientation | 0° / 180° from the IMU (portrait, 368×448). 90°/270° is a stretch goal | Non-square panel: landscape needs a second layout |
 | Per-puck config | One firmware image. Per-puck NVS partition (id, accent colour, chime, Wi-Fi, TZ) generated and flashed by `tools/provision.py` | No per-puck builds. Secrets stay out of git |
 | Sounds | Synthesized at runtime (bell/FM tones), no audio files. Per-puck note pattern. Escalate volume and tempo | Small, easy to tune |
 | BSP | Vendored v2.0.3 with a small patch exposing panel/touch handles | Needed for real panel sleep (SLPIN). [VENDORED.md](https://github.com/loidolt/kitchen-timer-pucks/blob/main/firmware/components/VENDORED.md) |
 | IMU / RTC drivers | Own minimal register drivers, not SensorLib or the Waveshare components | Only a few registers needed. The libraries' interrupt features can't be used here (INT on the expander) |
 | PMIC driver | XPowersLib, Waveshare's copy | Charge setup is safety-critical; use the tested library |
-| PWR long-press | Firmware: 1.5 s = cancel/dismiss. AXP2101: 10 s = hardware power-off, kept as an emergency off | State is in NVS, so a hard off loses nothing |
+| PWR long-press | Firmware: 1.5 s = cancel/dismiss. AXP2101: 10 s = hardware power-off, kept as an emergency off | The firmware processes the cancel before the hardware cuts power |
 | PWR tap reliability | Poll EXIO4 at 20 Hz. The AXP2101's own short-press IRQ fills in taps shorter than a poll | No interrupt line available |
 | Motion | Software detection from polled accelerometer samples (QMI8658 low-power 21 Hz). Gyro off | IMU INT1 is on the expander |
 | UI | Direction B "Big Type" (picked from 3 mockups). [UI](ui.md) | Readable at a distance, large touch targets |
@@ -41,7 +41,7 @@ ESP32 only over I2C. Touch INT (GPIO21) and BOOT (GPIO0) are direct GPIOs.
 
 | State | Screen | CPU | Input polling | Exit |
 |-------|--------|-----|---------------|------|
-| Running / alarming | on, dark UI, dims 30 s after the last touch, pixel shift | awake at 40 MHz (240 MHz while interacting or alarming) | expander 20 Hz, IMU 10 Hz | never powers off; an alarm left alone gives up after 1 h |
+| Running / alarming | running dims after 30 s and shifts pixels. The alarm stays at 100% and holds position | awake at 40 MHz (240 MHz while interacting or alarming) | expander 20 Hz, IMU 10 Hz | never powers off; an alarm left alone gives up after 1 h |
 | Paused | as running, off after 10 min | light sleep once the screen is off | 20 Hz, 10 Hz when idle | touch / PWR; off the dock the puck goes off at 45 min and comes back paused |
 | Idle, docked | dim idle face, off after 5 min | awake (power is free, radio listens) | 10 Hz | lift off dock → set screen |
 | Idle, undocked, recent | on → dim 30 s → off 2 min | awake while the screen is on, then light sleep | 10 Hz, IMU motion → wake | pickup / PWR (touch may not wake a dark screen) |
@@ -52,22 +52,22 @@ Budget check: dark AMOLED ~15–30 mA + ESP32 awake at 40 MHz ~15–25 mA gives 
 [Power and time](power.md#power-states) has the full table and the reason there is no light sleep while the screen
 is on.
 
-The AXP2101 long-press power-off will be lengthened or disabled where the register allows.
-Firmware handles PWR long-press itself (**verify** in Phase 0).
+Firmware programs and reads back the 10 s hardware power-off. A running timer cancels at the firmware’s 1.5 s threshold earlier in the same hold. Verify both in Phase 0.
 
 ## Timekeeping
 
 - The timer stores **absolute end time** (UTC epoch, from system time), never a countdown.
-- Paused timers store remaining seconds.
+- Paused timers store remaining milliseconds.
 - State is written to NVS on every state change (start, pause, resume, +time, alarm,
   dismiss) and once a minute while running, to keep the "clock lost" fallback fresh. Off
   the dock the battery log adds one write every 5 min. A 24 h run is about 1,500 small
   writes: decades of wear on the 24 KB NVS partition.
 - Boot: system time comes from the PCF85063, then the NVS state is restored. If the end
-  time has passed, the puck goes straight to **alarming** and shows "done 3 min ago".
-- SNTP corrects the RTC when docked. The wall clock is the timers' only clock, so the step
-  is applied on the UI thread together with a shift of every stored time (end time, alarm
-  start, timeouts): remaining time does not change, only "ready at" does.
+  time has passed, the puck goes straight to **alarming** and shows the overdue duration with a minus sign. An alarm already overdue by an hour gives up on the next tick.
+- During docked sync, the controller holds the RTC stopped, commits a snapshot with the corrected
+  deadline, then writes and verifies the RTC calendar before releasing STOP. The UI shifts
+  the deadline and reminders by the same millisecond correction. A reset while STOP is set
+  restores the saved remainder paused.
 
 ## Repo layout
 
@@ -84,20 +84,20 @@ kitchen-timer-pucks/
 │   ├── ui.md              chosen UI direction, screens, screen policy
 │   └── power.md           power states, time sync, provisioning, battery measurement
 ├── core/                  pure C, no ESP-IDF or LVGL: timer state machine, time math,
-│                          duration formatting, settings model
-├── hal/include/hal.h      HAL interface: buttons, touch lock, clock, battery/VBUS,
+│                          duration formatting, synth and chimes
+├── hal/include/hal.h      HAL interface: buttons, clock, battery/VBUS,
 │                          orientation, motion, audio, brightness, persist, sleep hints
-├── ui/                    LVGL 9 screens + theme. Depends on core + hal.h only
+├── ui/                    controller, settings, touch lock and LVGL 9 screens
 ├── firmware/
 │   ├── app/               main ESP-IDF project (app_main, glue)
 │   ├── bringup/           Phase 0 ESP-IDF project: one test screen per peripheral
 │   └── components/
-│       ├── board/         HAL implementation: expander poller, pmic, imu, rtc, audio, power
+│       ├── board/         device drivers: expander poller, PMIC, IMU, RTC, audio, power
 │       ├── esp32_s3_touch_amoled_1_8/  Waveshare BSP, vendored + small patch
 │       └── XPowersLib/    vendored copy (AXP2101), see VENDORED.md
 ├── sim/                   SDL2 desktop simulator + fake HAL (keys for PWR/BOOT/dock/
 │                          flip, time acceleration)
-├── tests/                 host unit tests for core (CMake, own minimal harness)
+├── tests/                 host tests for core and RTC/PMIC register access (CMake, own minimal harness)
 └── tools/                 provision.py (NVS per puck), font generation, battery log,
                            docs_shots.sh (screenshots for this site)
 ```

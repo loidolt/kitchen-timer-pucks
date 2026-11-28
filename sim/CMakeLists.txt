@@ -41,3 +41,8 @@ add_test(NAME ui_smoke
     COMMAND puck_sim --headless --fresh --state ${CMAKE_BINARY_DIR}/test_state
             --script ${CMAKE_CURRENT_LIST_DIR}/scripts/smoke.txt
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+add_test(NAME recovery
+    COMMAND puck_sim --headless --fresh --state ${CMAKE_BINARY_DIR}/recovery_state
+            --script ${CMAKE_CURRENT_LIST_DIR}/scripts/recovery.txt
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

@@ -2490,7 +2490,7 @@ public:
      */
     uint8_t getChargeTargetVoltage(void)
     {
-        return (readRegister(XPOWERS_AXP2101_CV_CHG_VOL_SET) & 0x03);
+        return (readRegister(XPOWERS_AXP2101_CV_CHG_VOL_SET) & 0x07);
     }
 
 
@@ -3026,7 +3026,7 @@ protected:
     {
         if (getChipID() == XPOWERS_AXP2101_CHIP_ID) {
             setChipModel(XPOWERS_AXP2101);
-            disableTSPinMeasure();      //Disable NTC temperature detection by default
+            // The board configures TS after verifying that charging is disabled.
             return true;
         }
         return  false;

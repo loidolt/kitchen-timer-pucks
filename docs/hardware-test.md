@@ -59,7 +59,11 @@ Navigation: tap the tab names at the top, or long-press BOOT for the next page.
 
 ### Pwr
 
-- [ ] `Set:` reads `100 mA, 4200 mV` in white.
+- [ ] With USB power alone, `Set:` reads `100 mA, 4200 mV` and `Charge config: VERIFIED` in white.
+      Record the boot log of untouched rail, warning, shutdown and CHGLED registers. Check gauge
+      readings against the measured battery voltage once a cell is connected.
+- [ ] With the verified cell and polarity, record measured charge current and terminal voltage
+      during startup and after configuration, including the interval before firmware runs.
 - [ ] Off the dock: `VBUS out`, battery between 3500 and 4200 mV, percentage plausible.
 - [ ] On the dock: `VBUS in` appears in the log within about 1 s, charger says charging
       (const current), VBUS about 5000 mV. Lift it: `VBUS out`.
@@ -108,9 +112,11 @@ No hardware needed. Covered by the host tests.
       glide smoothly (digits, tint, buttons), with no stutter or flicker?
 - [ ] MORE: flick the wheel of minutes. Does it follow the finger, coast and settle smoothly
       (no stutter), with a click per row? ADD adds the amount in the band.
-- [ ] Mid-run, hold PWR for 10 s (hardware power-off), wait 30 s, tap PWR: the timer comes
-      back running with the right time left (needs the RTC set: Phase 0 RTC page), and the
-      press that switched it on does not pause or cancel it.
+- [ ] Set the RTC and start a timer. Reset the ESP32 with EN/RESET while keeping the battery
+      connected. The timer comes back running with the correct deadline. Repeat close to expiry.
+- [ ] During a separate run, hold PWR for 10 s. The firmware cancels at 1.5 s, then the PMIC
+      powers off at about 10 s. Turning it on again leaves it idle. Check that the wake press
+      itself does not start a timer.
 - [ ] Unplug the battery mid-run, reconnect after 30 s: the timer comes back **paused** with
       about the time it had (the RTC loses power with the battery, so the clock is unknown).
 - [ ] Switch the puck on from "off" with a long-ish PWR press (hold until the screen lights):
@@ -192,15 +198,20 @@ From the [UX review](ui.md#ux-review).
       and colour.
 - [ ] On the dock with Wi-Fi provisioned: within about 15 s the monitor logs
       `synced; clock moved ... ms; RTC updated`, and "ready at" shows the right local time.
-- [ ] Start a timer, dock it, wait for a sync: the time left does not jump.
+- [ ] Start a timer on an unset clock, dock and sync. Check the remaining time and reset after
+      success. It should resume running. Repeat with a reset during sync. Recovery should either
+      preserve the deadline or show the saved remainder paused.
 - [ ] Sound still works (chimes, drum clicks) after the I2S power patch.
 - [ ] Battery log run A from [Power and time](power.md#a-battery-log-no-tools-needed): a 3 h timer off the dock. Keep
       the `tools/batlog.py` summary.
+- [ ] With USB disconnected, compare panel-off current before and after a chime. Under panel wake,
+      Wi-Fi and NVS activity, exercise the keys and dock the puck. Record the serial log of maximum
+      key age and minimum free stack bytes for LVGL, input and audio.
 - [ ] Optional current measurements B.1–B.5 from [Power and time](power.md#b-current-optional-needs-a-multimeter).
 - [ ] Idle off the dock for 45 min: the puck switches itself off. PWR turns it back on.
       Does putting it on the dock also turn it on?
-- [ ] Optional: `auto_rotate=1`, re-provision, turn the puck upside down: the screen flips and
-      touches land under the finger. Note anything that is offset.
+- [ ] Enable ROTATE SCREEN in Settings. Turn the puck upside down and test all four touch corners
+      before and after panel sleep. The provisioned `auto_rotate` default applies until local settings are saved.
 
 ## Phase 4: polish (`firmware/app`)
 
@@ -213,4 +224,6 @@ From the [UX review](ui.md#ux-review).
 - [ ] Alarm sync: two pucks, one on the dock. Let the other one's alarm go off (on the dock
       or off it): the docked one chimes softly every 8 s and shows "PUCK n IS DONE" in that
       puck's colour. Dismissing stops it within a few seconds.
+- [ ] Repeat during SNTP with the AP on channel 6 and the listener on channel 1. Record the
+      time to a banner and to its disappearance after dismissal, including a dismissal during sync.
 - [ ] With HEAR OTHER PUCKS off, nothing happens on the docked puck.

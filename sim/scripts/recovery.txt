@@ -1,0 +1,107 @@
+# Boundaries around a one-minute timer, without rendering a minute of intermediate frames.
+wait 200
+tap 41 321
+queue pwr
+stall 59990
+queue pwr
+stall 50
+wait 60
+expect paused
+expect_remaining 0 0
+key pwr
+wait 100
+expect alarming
+expect_chime 0
+key pwr
+expect dismissed
+expect_chime -1
+
+key pwr
+stall 59500
+queue jump_900ms
+wait 60
+expect running
+wait 500
+expect alarming
+expect_chime 0
+key pwr_long
+
+# A failed save is visible and retries without another user action.
+key storage_fail
+key pwr
+expect running
+expect_label CHANGES NOT SAVED
+key storage_ok
+wait 5100
+expect_no_label CHANGES NOT SAVED
+key reset
+expect running
+key pwr_long
+
+# A failed dismiss retains a dirty idle/dismissed snapshot until a retry succeeds.
+key pwr
+stall 60020
+wait 60
+expect alarming
+key storage_fail
+key pwr
+expect dismissed
+key storage_ok
+wait 5200
+key reset
+expect idle
+
+# Two independent presses in one dark-screen poll wake then start.
+stall 130000
+wait 100
+keys pwr pwr
+wait 300
+expect running
+key pwr_long
+
+# Physical reset with an invalid RTC. First sync moves a live deadline out of 1970.
+key reset_clock_lost
+key pwr
+key jump_first
+key reset
+expect running
+expect_remaining 59 60
+key pwr_long
+
+# Failure before STOP leaves the old epoch and its durable deadline usable.
+key pwr
+key rtc_hold_fail
+key jump
+key reset
+expect running
+expect_remaining 59 60
+key rtc_hold_ok
+
+# Failure after STOP and before committing the rebased deadline.
+key storage_fail
+key jump
+key reset
+expect paused
+expect_remaining 59 60
+key storage_ok
+key pwr
+key rtc_write_fail
+key jump_first
+key reset
+expect paused
+expect_remaining 59 60
+
+# STOP stays asserted after a failed RTC write even if the new snapshot was committed.
+key rtc_write_ok
+key pwr
+key jump_first
+key reset
+expect running
+key pwr_long
+key peer_alarm2
+expect_no_label PUCK 2 IS DONE
+key dock
+key peer_alarm2
+expect_label PUCK 2 IS DONE
+key peer_stop2
+expect_no_label PUCK 2 IS DONE

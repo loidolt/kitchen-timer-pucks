@@ -3,7 +3,7 @@
 // Charging is configured for a 200 mAh LiPo (docs/plan.md "Decisions so far"):
 //   constant current 100 mA (0.5C), precharge 25 mA, termination 25 mA, 4.20 V.
 // Every charge setting is read back after writing; if one does not stick, charging is
-// disabled and board_pmic_init() reports an error (charger_configure()).
+// requested off. The log distinguishes a verified disable from an unknown charger state.
 // Settings we are not sure of are marked UNSURE and listed in the README checklist.
 
 #include <string.h>
@@ -19,7 +19,7 @@ static const char *TAG = "pmic";
 
 static XPowersPMU s_pmu;
 static i2c_master_dev_handle_t s_dev;
-static bool s_ok;
+static bool s_ok, s_charger_verified;
 
 static int pmic_read(uint8_t addr, uint8_t reg, uint8_t *data, uint8_t len)
 {
@@ -81,20 +81,26 @@ static bool set_field(uint8_t reg, uint8_t mask, uint8_t value)
 // Field layout per the AXP2101 datasheet, matching the library's own enum ranges:
 //   61H [3:0] precharge, 25 mA steps      62H [4:0] constant current (4 = 100 mA)
 //   63H [4] termination on, [3:0] 25 mA steps      64H [2:0] target voltage (3 = 4.2 V)
-// If any field cannot be confirmed, charging is switched off: no charge beats a wrong one.
+// A failed configuration takes the verified disable path below.
 static bool charger_configure(void)
 {
-    s_pmu.disableCellbatteryCharge();  // nothing flows while the settings are in flux
-    bool ok = true;
-    ok &= set_field(XPOWERS_AXP2101_IPRECHG_SET, 0x0F, XPOWERS_AXP2101_PRECHARGE_25MA);
-    ok &= set_field(XPOWERS_AXP2101_ITERM_CHG_SET_CTRL, 0x1F, 0x10 | XPOWERS_AXP2101_CHG_ITERM_25MA);
-    ok &= set_field(XPOWERS_AXP2101_CV_CHG_VOL_SET, 0x07, XPOWERS_AXP2101_CHG_VOL_4V2);
-    ok &= set_field(XPOWERS_AXP2101_ICC_CHG_SET, 0x1F, XPOWERS_AXP2101_CHG_CUR_100MA);
-    if (ok) {
-        s_pmu.enableCellbatteryCharge();
-    } else {
-        s_pmu.disableCellbatteryCharge();
-        ESP_LOGE(TAG, "CHARGER NOT CONFIGURED: charging disabled");
+    const uint8_t enable = XPOWERS_AXP2101_CHARGE_GAUGE_WDT_CTRL;
+    if (!set_field(enable, 0x02, 0)) {
+        ESP_LOGE(TAG, "charger state UNKNOWN: disable could not be verified");
+        return false;
+    }
+    // V2 has a two-wire cell. Select the fixed TS input for this board before enabling charge.
+    bool ok = set_field(XPOWERS_AXP2101_TS_PIN_CTRL, 0x10, 0x10) &&
+              set_field(XPOWERS_AXP2101_ADC_CHANNEL_CTRL, 0x02, 0) &&
+              set_field(XPOWERS_AXP2101_INPUT_CUR_LIMIT_CTRL, 0x07, XPOWERS_AXP2101_VBUS_CUR_LIM_500MA) &&
+              set_field(XPOWERS_AXP2101_IPRECHG_SET, 0x0F, XPOWERS_AXP2101_PRECHARGE_25MA) &&
+              set_field(XPOWERS_AXP2101_ITERM_CHG_SET_CTRL, 0x1F, 0x10 | XPOWERS_AXP2101_CHG_ITERM_25MA) &&
+              set_field(XPOWERS_AXP2101_CV_CHG_VOL_SET, 0x07, XPOWERS_AXP2101_CHG_VOL_4V2) &&
+              set_field(XPOWERS_AXP2101_ICC_CHG_SET, 0x1F, XPOWERS_AXP2101_CHG_CUR_100MA) &&
+              set_field(enable, 0x02, 0x02);
+    if (!ok) {
+        bool off = set_field(enable, 0x02, 0);
+        ESP_LOGE(TAG, "charger configuration failed: %s", off ? "verified OFF" : "state UNKNOWN");
     }
     return ok;
 }
@@ -112,15 +118,7 @@ extern "C" esp_err_t board_pmic_init(void)
         return ESP_ERR_NOT_FOUND;
     }
 
-    // ---- Charger: conservative for a 200 mAh cell -------------------------------
-    // The board has no battery thermistor; with TS sensing on, charging misbehaves
-    // (Waveshare's own example says so).
-    if (!s_pmu.disableTSPinMeasure()) ESP_LOGW(TAG, "TS pin measure: write failed");
-    const bool charger_ok = charger_configure();
-
-    // Input from the dock: 100 mA charge + ~100 mA system. 500 mA limit is plenty and
-    // keeps four pucks well inside one USB-C supply.
-    if (!s_pmu.setVbusCurrentLimit(XPOWERS_AXP2101_VBUS_CUR_LIM_500MA)) ESP_LOGW(TAG, "VBUS limit: write failed");
+    s_charger_verified = charger_configure();
 
     // ---- Measurements ------------------------------------------------------------
     s_pmu.enableBattDetection();
@@ -134,8 +132,9 @@ extern "C" esp_err_t board_pmic_init(void)
     // ---- Power key ---------------------------------------------------------------
     // Firmware handles short and long (1.5 s) presses. A 10 s hold stays as the
     // hardware emergency power-off (timer state is in NVS, so nothing is lost).
-    s_pmu.setPowerKeyPressOnTime(XPOWERS_POWERON_128MS);
-    s_pmu.setPowerKeyPressOffTime(XPOWERS_POWEROFF_10S);
+    const bool key_ok = set_field(XPOWERS_AXP2101_IRQ_OFF_ON_LEVEL_CTRL, 0x0F,
+                                  (XPOWERS_POWEROFF_10S << 2) | XPOWERS_POWERON_128MS) &&
+                        set_field(XPOWERS_AXP2101_PWROFF_EN, 0x03, 0x02);
 
     // ---- Interrupts (AXP_IRQ -> EXIO5, polled) ----------------------------------
     s_pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
@@ -145,57 +144,91 @@ extern "C" esp_err_t board_pmic_init(void)
                     XPOWERS_AXP2101_BAT_CHG_DONE_IRQ | XPOWERS_AXP2101_BAT_CHG_START_IRQ |
                     XPOWERS_AXP2101_BAT_INSERT_IRQ | XPOWERS_AXP2101_BAT_REMOVE_IRQ);
 
-    // UNSURE (left at chip default, shown on the bring-up power page): system
+    // UNSURE (left at chip default, logged by bring-up): system
     // power-down voltage, low-battery warning/shutdown thresholds, CHGLED mode, and all
     // rail voltages (DCDC/ALDO/BLDO). We do not touch the rails.
 
     s_ok = true;
-    ESP_LOGI(TAG, "charger: %d mA CC, %d mV target, VBUS %s, batt %u mV",
-             charge_ma_from_reg(s_pmu.getChargerConstantCurr()),
-             charge_mv_from_reg(s_pmu.getChargeTargetVoltage()), s_pmu.isVbusIn() ? "in" : "out",
-             s_pmu.getBattVoltage());
-    return charger_ok ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+    if (s_charger_verified) ESP_LOGI(TAG, "charger verified: 100 mA CC, 4200 mV target");
+    return s_charger_verified && key_ok ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
-extern "C" void board_pmic_status(board_pmic_status_t *out)
+extern "C" void board_pmic_status(board_pmic_status_t *out, bool verify_config)
 {
     memset(out, 0, sizeof(*out));
     out->battery_pct = -1;
     if (!s_ok) return;
+    uint8_t status[2], adc[8], fields[4];
+    if (pmic_read(0, XPOWERS_AXP2101_STATUS1, status, sizeof status) != 0) return;
     out->ok = true;
-    out->vbus = s_pmu.isVbusIn();
-    out->battery = s_pmu.isBatteryConnect();
-    out->charging = s_pmu.isCharging();
-    out->charger_state = (int)s_pmu.getChargerStatus();
+    out->vbus = (status[0] & 0x20) && !(status[1] & 0x08);
+    out->battery = status[0] & 0x08;
+    out->charging = (status[1] >> 5) == 1;
+    out->charger_state = status[1] & 7;
     out->charge_done = out->charger_state == XPOWERS_AXP2101_CHG_DONE_STATE;
-    out->battery_pct = out->battery ? s_pmu.getBatteryPercent() : -1;
-    out->battery_mv = s_pmu.getBattVoltage();
-    out->vbus_mv = s_pmu.getVbusVoltage();
-    out->sys_mv = s_pmu.getSystemVoltage();
-    out->charge_ma_set = charge_ma_from_reg(s_pmu.getChargerConstantCurr());
-    out->charge_mv_set = charge_mv_from_reg(s_pmu.getChargeTargetVoltage());
+    if (out->battery) {
+        int pct = s_pmu.readRegister(XPOWERS_AXP2101_BAT_PERCENT_DATA);
+        if (pct >= 0 && pct <= 100) out->battery_pct = pct;
+    }
+    if (pmic_read(0, XPOWERS_AXP2101_ADC_DATA_RELUST0, adc, sizeof adc) == 0) {
+        if (out->battery) out->battery_mv = ((adc[0] & 0x1f) << 8) | adc[1];
+        if (out->vbus) out->vbus_mv = ((adc[4] & 0x3f) << 8) | adc[5];
+        out->sys_mv = ((adc[6] & 0x3f) << 8) | adc[7];
+    }
+    // Qualify the Power page from current readbacks, including charger enable.
+    out->charge_ma_set = out->charge_mv_set = -1;
+    uint8_t enable, ts, limit, channels;
+    if (!verify_config) {
+        out->charger_verified = s_charger_verified;
+        return;
+    }
+    if (pmic_read(0, XPOWERS_AXP2101_IPRECHG_SET, fields, sizeof fields) != 0) return;
+    out->charge_ma_set = charge_ma_from_reg(fields[1] & 0x1f);
+    out->charge_mv_set = charge_mv_from_reg(fields[3] & 7);
+    out->charger_verified = s_charger_verified && (fields[0] & 15) == 1 &&
+        (fields[2] & 31) == 0x11 && out->charge_ma_set == 100 && out->charge_mv_set == 4200 &&
+        pmic_read(0, XPOWERS_AXP2101_CHARGE_GAUGE_WDT_CTRL, &enable, 1) == 0 && (enable & 2) &&
+        pmic_read(0, XPOWERS_AXP2101_TS_PIN_CTRL, &ts, 1) == 0 && (ts & 0x10) &&
+        pmic_read(0, XPOWERS_AXP2101_ADC_CHANNEL_CTRL, &channels, 1) == 0 && !(channels & 2) &&
+        pmic_read(0, XPOWERS_AXP2101_INPUT_CUR_LIMIT_CTRL, &limit, 1) == 0 &&
+        (limit & 7) == XPOWERS_AXP2101_VBUS_CUR_LIM_500MA;
+}
+
+extern "C" void board_pmic_log_defaults(void)
+{
+    if (!s_ok) return;
+    // Read-only diagnostics for Phase 0. Register ranges are in docs/hardware.md.
+    const uint8_t registers[] = {0x14, 0x1a, 0x24, 0x69, 0x80, 0x82, 0x83, 0x84, 0x85, 0x86,
+                                 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a};
+    for (uint8_t reg : registers) {
+        uint8_t value;
+        if (pmic_read(0, reg, &value, 1) == 0) ESP_LOGI(TAG, "default reg %02x = %02x", reg, value);
+        else ESP_LOGW(TAG, "default reg %02x unavailable", reg);
+    }
 }
 
 extern "C" uint32_t board_pmic_take_irqs(void)
 {
     if (!s_ok) return 0;
-    s_pmu.getIrqStatus();
+    uint8_t irq[3];
+    if (pmic_read(0, XPOWERS_AXP2101_INTSTS1, irq, sizeof irq) != 0 ||
+        pmic_write(0, XPOWERS_AXP2101_INTSTS1, irq, sizeof irq) != 0) return 0;
+    const uint32_t flags = irq[0] | (uint32_t)irq[1] << 8 | (uint32_t)irq[2] << 16;
     uint32_t r = 0;
-    if (s_pmu.isVbusInsertIrq()) r |= BOARD_PMIC_IRQ_VBUS_IN;
-    if (s_pmu.isVbusRemoveIrq()) r |= BOARD_PMIC_IRQ_VBUS_OUT;
-    if (s_pmu.isPekeyShortPressIrq()) r |= BOARD_PMIC_IRQ_PKEY_SHORT;
-    if (s_pmu.isPekeyLongPressIrq()) r |= BOARD_PMIC_IRQ_PKEY_LONG;
-    if (s_pmu.isBatChagerStartIrq()) r |= BOARD_PMIC_IRQ_CHG_START;
-    if (s_pmu.isBatChagerDoneIrq()) r |= BOARD_PMIC_IRQ_CHG_DONE;
-    if (s_pmu.isBatInsertIrq()) r |= BOARD_PMIC_IRQ_BAT_IN;
-    if (s_pmu.isBatRemoveIrq()) r |= BOARD_PMIC_IRQ_BAT_OUT;
-    s_pmu.clearIrqStatus();
+    if (flags & XPOWERS_AXP2101_VBUS_INSERT_IRQ) r |= BOARD_PMIC_IRQ_VBUS_IN;
+    if (flags & XPOWERS_AXP2101_VBUS_REMOVE_IRQ) r |= BOARD_PMIC_IRQ_VBUS_OUT;
+    if (flags & XPOWERS_AXP2101_PKEY_SHORT_IRQ) r |= BOARD_PMIC_IRQ_PKEY_SHORT;
+    if (flags & XPOWERS_AXP2101_PKEY_LONG_IRQ) r |= BOARD_PMIC_IRQ_PKEY_LONG;
+    if (flags & XPOWERS_AXP2101_BAT_CHG_START_IRQ) r |= BOARD_PMIC_IRQ_CHG_START;
+    if (flags & XPOWERS_AXP2101_BAT_CHG_DONE_IRQ) r |= BOARD_PMIC_IRQ_CHG_DONE;
+    if (flags & XPOWERS_AXP2101_BAT_INSERT_IRQ) r |= BOARD_PMIC_IRQ_BAT_IN;
+    if (flags & XPOWERS_AXP2101_BAT_REMOVE_IRQ) r |= BOARD_PMIC_IRQ_BAT_OUT;
     return r;
 }
 
-extern "C" void board_pmic_power_off(void)
+extern "C" bool board_pmic_power_off(void)
 {
-    if (!s_ok) return;
+    if (!s_ok) return false;
     ESP_LOGW(TAG, "power off");
-    s_pmu.shutdown();
+    return s_pmu.setRegisterBit(XPOWERS_AXP2101_COMMON_CONFIG, 0);
 }

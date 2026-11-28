@@ -428,6 +428,44 @@ static void test_restore_clock_went_backwards_pauses(void)
     CHECK_EQ(kt_timer_remaining_ms(&r, 0), S(600));
 }
 
+static void test_restore_small_rollback_and_rtc_resolution(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, 300, T0);
+    kt_timer_save(&t, T0 + MIN(1), &s);
+    CHECK(kt_timer_restore(&r, &s, s.saved_at_ms - MIN(60), true));
+    CHECK_EQ(r.state, KT_STATE_PAUSED);
+    CHECK_EQ(r.remaining_ms, MIN(4));
+    kt_saved_t relative;
+    kt_timer_save_with_clock(&t, T0 + MIN(1), false, &relative);
+    CHECK(kt_timer_restore(&r, &relative, T0 + MIN(90), true));
+    CHECK_EQ(r.state, KT_STATE_PAUSED);
+    CHECK_EQ(r.remaining_ms, MIN(4));
+    CHECK(kt_timer_restore(&r, &s, s.saved_at_ms - 999, true));
+    CHECK_EQ(r.state, KT_STATE_RUNNING);
+    CHECK(kt_timer_restore(&r, &s, s.saved_at_ms - 1000, true));
+    CHECK_EQ(r.state, KT_STATE_PAUSED);
+}
+
+static void test_extended_run_roundtrips(void)
+{
+    kt_timer_t t, r;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    ev(&t, KT_EV_START, KT_MAX_DURATION_S, T0);
+    for (int i = 1; i <= 32; i++) {
+        int64_t now = T0 + i * S(23 * 3600);
+        ev(&t, KT_EV_ADD_TIME, KT_MAX_DURATION_S, now);
+        kt_timer_save(&t, now, &s);
+        CHECK(kt_timer_restore(&r, &s, now, true));
+        CHECK_EQ(r.state, KT_STATE_RUNNING);
+        CHECK_EQ(kt_timer_remaining_ms(&r, now), S(KT_MAX_DURATION_S));
+    }
+    CHECK_EQ(t.total_ms, INT32_MAX);
+}
+
 static void test_restore_paused_alarming_and_transients(void)
 {
     kt_timer_t t, r;
@@ -502,6 +540,17 @@ static void test_button_short_and_long(void)
     CHECK_EQ(kt_button_update(&b, true, t + 3000), KT_BTN_NONE);  // only once
     kt_button_update(&b, false, t + 3050);
     CHECK_EQ(kt_button_update(&b, false, t + 3100), KT_BTN_NONE);  // no short after long
+}
+
+static void test_button_release_before_long_threshold(void)
+{
+    kt_button_t b;
+    kt_button_init(&b, 30, 1500);
+    CHECK_EQ(kt_button_update(&b, true, 0), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, true, 50), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, false, 1495), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, false, 1505), KT_BTN_NONE);
+    CHECK_EQ(kt_button_update(&b, false, 1530), KT_BTN_SHORT);
 }
 
 static void test_button_ignores_bounce(void)
@@ -688,10 +737,13 @@ int main(void)
     RUN(test_restore_running_past_end_alarms);
     RUN(test_restore_running_without_clock_pauses);
     RUN(test_restore_clock_went_backwards_pauses);
+    RUN(test_restore_small_rollback_and_rtc_resolution);
+    RUN(test_extended_run_roundtrips);
     RUN(test_restore_paused_alarming_and_transients);
     RUN(test_restore_rejects_corruption);
     RUN(test_button_short_and_long);
     RUN(test_button_ignores_bounce);
+    RUN(test_button_release_before_long_threshold);
     RUN(test_format_duration);
     RUN(test_format_clock);
     RUN(test_dial_steps);

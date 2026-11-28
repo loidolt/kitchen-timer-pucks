@@ -297,9 +297,10 @@ static const char *chg_state_name(int s)
 static void power_refresh(void)
 {
     board_pmic_status_t st;
-    board_pmic_status(&st);
+    board_pmic_status(&st, true);
     if (!st.ok) {
-        lv_label_set_text(s_power_state, "PMIC not available");
+        lv_label_set_text(s_power_state, "PMIC unavailable: charge state UNKNOWN");
+        lv_obj_set_style_text_color(s_power_state, C_BAD, 0);
         return;
     }
     lv_label_set_text_fmt(s_power_state,
@@ -307,12 +308,12 @@ static void power_refresh(void)
                           "VBUS %s  %d mV\n"
                           "System %d mV\n"
                           "Charger: %s (%s)\n"
-                          "Set: %d mA, %d mV",
+                          "Set: %d mA, %d mV\nCharge config: %s",
                           st.battery ? "yes" : "NO", st.battery_pct, st.battery_mv, st.vbus ? "IN" : "out",
                           st.vbus_mv, st.sys_mv, st.charging ? "charging" : "not charging",
-                          chg_state_name(st.charger_state), st.charge_ma_set, st.charge_mv_set);
-    // The charge current must read back as 100 mA. Anything else is a safety stop.
-    lv_obj_set_style_text_color(s_power_state, st.charge_ma_set == 100 ? lv_color_white() : C_BAD, 0);
+                          chg_state_name(st.charger_state), st.charge_ma_set, st.charge_mv_set,
+                          st.charger_verified ? "VERIFIED" : "UNVERIFIED");
+    lv_obj_set_style_text_color(s_power_state, st.charger_verified ? lv_color_white() : C_BAD, 0);
 }
 
 static void power_off_cb(lv_event_t *e)
@@ -486,14 +487,19 @@ static void slow_timer_cb(lv_timer_t *t)
 void app_main(void)
 {
     ESP_LOGI(TAG, "kitchen puck bring-up");
-    board_init();
+    esp_err_t board_err = board_init();
+    if (board_err != ESP_OK) {
+        ESP_LOGE(TAG, "board/display power initialization failed: %s", esp_err_to_name(board_err));
+        return;
+    }
 
+    board_pmic_log_defaults();
     lv_display_t *disp = board_display_start();
     if (!disp) {
         ESP_LOGE(TAG, "display start failed");
         return;
     }
-    board_input_start(50);
+    if (board_input_start(50) != ESP_OK) ESP_LOGE(TAG, "physical key input unavailable");
 
     bsp_display_lock(0);
     lv_theme_default_init(disp, lv_color_hex(0x2196f3), lv_color_hex(0xffb300), true, &lv_font_montserrat_20);

@@ -56,7 +56,7 @@ wait 100
 expect running
 
 # Runs out: alarm; +5 min by touch snoozes
-wait 540000
+advance 540000
 expect alarming
 wait 3000
 shot alarm.bmp
@@ -64,7 +64,7 @@ tap 183 257
 expect running
 
 # Alarm again; the big pad dismisses; back to ready after 5 s
-wait 301000
+advance 301000
 expect alarming
 tap 184 369
 expect dismissed
@@ -76,7 +76,7 @@ expect idle
 
 # Reset while alarming: the alarm resumes after boot
 key pwr
-wait 601000
+advance 601000
 expect alarming
 key reset
 wait 100
@@ -85,8 +85,6 @@ key pwr
 expect dismissed
 
 # Screen off after 2 min idle: the first PWR press only wakes, the second starts.
-# (While the screen is off the controller ticks at 4 Hz, so presses <250 ms apart
-# both count as the wake.)
 wait 130000
 key pwr
 wait 300
@@ -129,11 +127,13 @@ key dock
 key boot_long
 wait 100
 shot settings.bmp
+expect_setting 24-HOUR CLOCK=OFF
 tap 184 113
 tap 184 411
 expect idle
 key reset
 wait 100
+expect_setting 24-HOUR CLOCK=ON
 key boot_long
 wait 100
 key pwr
@@ -146,7 +146,7 @@ expect idle
 # Alarm sync: our alarm announces itself; another puck's alarm shows a banner
 value
 key pwr
-wait 601000
+advance 601000
 expect alarming
 expect_announces_min 2
 key pwr
@@ -154,9 +154,12 @@ expect dismissed
 wait 6000
 key peer_alarm3
 wait 1000
+expect_label PUCK 3 IS DONE
+expect_chime 2
 shot peer_banner.bmp
 key peer_stop3
 wait 200
+expect_no_label PUCK 3 IS DONE
 expect idle
 
 # The banner lights a sleeping puck, but the first PWR press or touch still only wakes it
@@ -199,9 +202,9 @@ expect idle
 
 # An alarm nobody dismisses gives up after an hour; off the dock the puck then goes off
 key pwr
-wait 601000
+advance 601000
 expect alarming
-wait 3540000
+advance 3540000
 expect alarming
 expect_missed 0
 wait 70000
@@ -229,7 +232,7 @@ expect running
 wait 5000
 key pwr
 expect paused
-wait 660000
+advance 660000
 key pwr
 wait 300
 expect paused
