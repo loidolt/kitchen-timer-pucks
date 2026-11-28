@@ -33,5 +33,7 @@ gen kt_text_34     34 BarlowCondensed-Bold.ttf     "$ASCII"
 gen kt_text_26     26 BarlowCondensed-Medium.ttf   "$ASCII" lv_font_montserrat_24
 gen kt_text_22     22 BarlowCondensed-Medium.ttf   "$ASCII" lv_font_montserrat_20
 
-# Equal-width digits, so the time stands still while it counts.
-python3 tools/font_tabular.py "$OUT/kt_digits_168.c" "$OUT/kt_digits_150.c" "$OUT/kt_digits_56.c"
+# Equal-width, unkerned digits, so numbers stand still while they count (in the big time
+# and in text too: "ready at", "new time", the picker note).
+python3 tools/font_tabular.py "$OUT/kt_digits_168.c" "$OUT/kt_digits_150.c" "$OUT/kt_digits_56.c" \
+    "$OUT/kt_text_34.c" "$OUT/kt_text_26.c" "$OUT/kt_text_22.c"
