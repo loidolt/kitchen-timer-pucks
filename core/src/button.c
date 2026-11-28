@@ -26,7 +26,7 @@ kt_btn_gesture_t kt_button_update(kt_button_t *b, bool pressed, int64_t now_ms)
         }
     }
 
-    if (b->stable && !b->long_fired && now_ms - b->press_ms >= b->long_ms) {
+    if (b->raw && b->stable && !b->long_fired && now_ms - b->press_ms >= b->long_ms) {
         b->long_fired = true;
         return KT_BTN_LONG;
     }

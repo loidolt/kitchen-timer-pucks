@@ -12,6 +12,7 @@
 #include "esp_pm.h"
 #include "esp_timer.h"
 #include "hal.h"
+#include "freertos/task.h"
 #include "lvgl.h"
 #include "net_time.h"
 #include "peers.h"
@@ -35,6 +36,7 @@ static int64_t s_imu_read_us, s_last_motion_us;
 static bool s_face_down, s_imu_primed, s_flipped;
 static int64_t s_face_down_since_us = -1;
 static bool s_peer_listen_wanted, s_peer_listening;
+static int64_t s_max_key_age_us;
 
 #define FLIP_DWELL_US (700 * 1000)  // face down this long before it counts
 
@@ -77,9 +79,9 @@ static void pm_init(void)
 static void hold(esp_pm_lock_handle_t lock, bool *held, bool want)
 {
     if (!lock || *held == want) return;
-    if (want) esp_pm_lock_acquire(lock);
-    else esp_pm_lock_release(lock);
-    *held = want;
+    esp_err_t err = want ? esp_pm_lock_acquire(lock) : esp_pm_lock_release(lock);
+    if (err == ESP_OK) *held = want;
+    else ESP_LOGE(TAG, "power-management lock: %s", esp_err_to_name(err));
 }
 
 static void pm_update(void)
@@ -109,14 +111,15 @@ typedef struct {
 
 static blog_entry_t s_blog[BLOG_MAX];
 static uint16_t s_blog_n;
-static int64_t s_session_start_us = -1, s_next_blog_us;
+static int64_t s_session_start_us, s_next_blog_us;
+static bool s_session_active;
+static uint16_t s_session_offset_min;
 static bool s_blog_docked_seen;  // on the dock at least once since boot
 
 static void blog_save(void)
 {
     if (!s_nvs) return;
-    nvs_set_blob(s_nvs, "blog", s_blog, s_blog_n * sizeof(blog_entry_t));
-    nvs_commit(s_nvs);
+    if (!hal_persist_save("blog", s_blog, s_blog_n * sizeof(blog_entry_t))) ESP_LOGW(TAG, "battery log save failed");
 }
 
 static void blog_dump(void)
@@ -135,24 +138,23 @@ static void blog_dump(void)
 static void blog_tick(void)
 {
     const int64_t now = esp_timer_get_time();
+    if (!s_power.valid) return;
     if (s_power.vbus) {
         s_blog_docked_seen = true;
-        s_session_start_us = -1;
+        s_session_active = false;
         return;
     }
-    if (s_session_start_us < 0) {
-        if (s_blog_docked_seen || s_blog_n == 0) {  // just left the dock: new session
-            s_session_start_us = now;
-            s_blog_n = 0;
-        } else {  // booted off the dock: continue the stored session
-            s_session_start_us = now - (int64_t)s_blog[s_blog_n - 1].minute * 60000000;
-        }
-        s_next_blog_us = now;
+    if (!s_session_active) {
+        s_session_active = true;
+        s_session_start_us = now;
+        if (s_blog_docked_seen) s_blog_n = 0;
+        s_session_offset_min = s_blog_n ? s_blog[s_blog_n - 1].minute : 0;
+        s_next_blog_us = s_blog_n ? now + BLOG_EVERY_US : now;
     }
     if (now < s_next_blog_us || s_blog_n >= BLOG_MAX) return;
     s_next_blog_us = now + BLOG_EVERY_US;
     s_blog[s_blog_n++] = (blog_entry_t){
-        .minute = (uint16_t)((now - s_session_start_us) / 60000000),
+        .minute = (uint16_t)(s_session_offset_min + (now - s_session_start_us) / 60000000),
         .mv = (uint16_t)s_power.battery_mv,
         .pct = (uint8_t)(s_power.battery_pct < 0 ? 255 : s_power.battery_pct),
         .activity = (uint8_t)s_activity,
@@ -207,15 +209,18 @@ static void load_puck_config(void)
              (unsigned long)s_cfg.accent_rgb, s_cfg.chime, tz, s_auto_rotate, ssid[0] ? "set" : "none");
 }
 
+static bool open_store(void)
+{
+    if (s_nvs) return true;
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_OK) err = nvs_open("kt", NVS_READWRITE, &s_nvs);
+    if (err != ESP_OK) ESP_LOGE(TAG, "timer storage unavailable: %s", esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
 void hal_esp32_init(void)
 {
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        err = nvs_flash_init();
-    }
-    if (err == ESP_OK) nvs_open("kt", NVS_READWRITE, &s_nvs);
-    else ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(err));
+    open_store();
 
     load_puck_config();
 
@@ -242,6 +247,38 @@ int64_t hal_now_ms(void)
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+bool hal_clock_hold(int64_t delta_ms)
+{
+    // STOP survives a processor reset. Until both the new deadline and calendar
+    // are durable, boot will restore the saved remaining time with the timer paused.
+    int64_t target = hal_now_ms() + delta_ms;
+    hal_power_t power;
+    s_power_read_us = 0;
+    hal_power_get(&power);
+    return power.valid && power.vbus && target >= 1735689600000LL && target < 4102444800000LL && board_rtc_hold() == ESP_OK;
+}
+
+bool hal_clock_finish(int64_t delta_ms, bool snapshot_committed)
+{
+    if (!snapshot_committed) {
+        ESP_LOGW(TAG, "clock correction deferred: RTC hold or timer save failed");
+        net_time_complete(false);
+        return false;
+    }
+    int64_t target = hal_now_ms() + delta_ms;
+    const struct timeval tv = {.tv_sec = target / 1000, .tv_usec = (target % 1000) * 1000};
+    if (settimeofday(&tv, NULL) != 0) {
+        net_time_complete(false);
+        return false;
+    }
+    s_time_valid = true;
+    bool rtc_ok = board_rtc_set(tv.tv_sec) == ESP_OK;
+    if (rtc_ok) ESP_LOGI(TAG, "synced; clock moved %+lld ms; RTC updated", (long long)delta_ms);
+    else ESP_LOGE(TAG, "system clock synced; RTC update unconfirmed, retry scheduled");
+    net_time_complete(rtc_ok);
+    return true;
 }
 
 bool hal_time_valid(void)
@@ -282,7 +319,7 @@ static bool poll_imu(hal_input_t *out)
         if (s_face_down_since_us < 0) s_face_down_since_us = now;
         if (now - s_face_down_since_us >= FLIP_DWELL_US) {
             s_face_down = true;
-            *out = (hal_input_t){HAL_IN_FACE_DOWN, 0};
+            *out = (hal_input_t){.type = HAL_IN_FACE_DOWN};
             return true;
         }
     } else if (!s_face_down) {
@@ -291,7 +328,7 @@ static bool poll_imu(hal_input_t *out)
     if (s_face_down && s_gz > -0.5f) {
         s_face_down = false;
         s_face_down_since_us = -1;
-        *out = (hal_input_t){HAL_IN_FACE_UP, 0};
+        *out = (hal_input_t){.type = HAL_IN_FACE_UP};
         return true;
     }
 
@@ -303,7 +340,7 @@ static bool poll_imu(hal_input_t *out)
             s_flipped = want;
             board_display_flip(s_flipped);
             lv_obj_invalidate(lv_screen_active());
-            *out = (hal_input_t){HAL_IN_ROTATION, s_flipped ? HAL_ROT_180 : HAL_ROT_0};
+            *out = (hal_input_t){.type = HAL_IN_ROTATION, .arg = s_flipped ? HAL_ROT_180 : HAL_ROT_0};
             return true;
         }
     }
@@ -311,68 +348,90 @@ static bool poll_imu(hal_input_t *out)
     const float dx = ax - s_gx, dy = ay - s_gy, dz = az - s_gz;
     if (sqrtf(dx * dx + dy * dy + dz * dz) > MOTION_G && now - s_last_motion_us > MOTION_REPORT_US) {
         s_last_motion_us = now;
-        *out = (hal_input_t){HAL_IN_MOTION, 0};
+        *out = (hal_input_t){.type = HAL_IN_MOTION};
         return true;
     }
     return false;
 }
 
-bool hal_input_poll(hal_input_t *out)
+static hal_input_t s_imu_event;
+static bool s_have_imu, s_dump_requested;
+static int64_t s_listen_retry_us;
+
+void hal_service(void)
 {
     hal_power_t p;
     hal_power_get(&p);  // refreshes the cache at most every 2 s
-    net_time_poll(p.vbus);
+    net_time_poll(p.valid && p.vbus);
+    if (s_dump_requested) {
+        blog_dump();
+        TaskHandle_t input = xTaskGetHandle("input"), audio = xTaskGetHandle("audio");
+        ESP_LOGI(TAG, "stack free minima (bytes): LVGL %u, input %u, audio %u; max key age %lld ms",
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                 input ? (unsigned)uxTaskGetStackHighWaterMark(input) : 0,
+                 audio ? (unsigned)uxTaskGetStackHighWaterMark(audio) : 0, (long long)(s_max_key_age_us / 1000));
+        s_dump_requested = false;
+    }
     blog_tick();
+    radio_service();
     peers_poll();
     // Listen for other pucks only on the dock: the radio costs ~100 mA.
-    const bool listen = s_peer_listen_wanted && p.vbus;
-    if (listen != s_peer_listening) {
-        peers_set_listen(listen);
-        s_peer_listening = listen;
+    const bool listen = s_peer_listen_wanted && p.valid && p.vbus;
+    if (listen != s_peer_listening && (!listen || esp_timer_get_time() >= s_listen_retry_us)) {
+        if (peers_set_listen(listen)) s_peer_listening = listen;
+        else s_listen_retry_us = esp_timer_get_time() + 5000000;
     }
     pm_update();
+    s_have_imu = poll_imu(&s_imu_event);
+}
 
-    int peer;
-    if (peers_take(&peer)) {
-        *out = (hal_input_t){HAL_IN_PEER, peer};
-        return true;
-    }
-
-    int64_t delta_ms;
-    if (net_time_take_result(&delta_ms)) {
-        const bool was_valid = s_time_valid;
-        s_time_valid = true;
-        // Seconds are plenty: timers are shown to the second.
-        *out = (hal_input_t){HAL_IN_TIME_JUMP, (int32_t)(delta_ms / 1000)};
-        if (was_valid && delta_ms > -1000 && delta_ms < 1000) out->type = HAL_IN_NONE;
-        if (out->type != HAL_IN_NONE) return true;
-    }
-
+bool hal_input_poll(hal_input_t *out)
+{
     board_event_t ev;
     while (board_input_get(&ev, 0)) {
         switch (ev.type) {
-        case BOARD_EV_PWR_SHORT: *out = (hal_input_t){HAL_IN_PWR_SHORT, 0}; return true;
-        case BOARD_EV_PWR_LONG: *out = (hal_input_t){HAL_IN_PWR_LONG, 0}; return true;
-        case BOARD_EV_BOOT_SHORT: *out = (hal_input_t){HAL_IN_BOOT_SHORT, 0}; return true;
-        case BOARD_EV_BOOT_LONG: *out = (hal_input_t){HAL_IN_BOOT_LONG, 0}; return true;
+        case BOARD_EV_PWR_SHORT: out->type = HAL_IN_PWR_SHORT; break;
+        case BOARD_EV_PWR_LONG: out->type = HAL_IN_PWR_LONG; break;
+        case BOARD_EV_BOOT_SHORT: out->type = HAL_IN_BOOT_SHORT; break;
+        case BOARD_EV_BOOT_LONG: out->type = HAL_IN_BOOT_LONG; break;
         case BOARD_EV_VBUS_IN:
             s_power_read_us = 0;
-            blog_dump();
-            *out = (hal_input_t){HAL_IN_DOCKED, 0};
+            s_dump_requested = true;
+            *out = (hal_input_t){.type = HAL_IN_DOCKED};
             return true;
         case BOARD_EV_VBUS_OUT:
             s_power_read_us = 0;
-            *out = (hal_input_t){HAL_IN_UNDOCKED, 0};
+            *out = (hal_input_t){.type = HAL_IN_UNDOCKED};
             return true;
         case BOARD_EV_CHARGE_START:
         case BOARD_EV_CHARGE_DONE:
             s_power_read_us = 0;
-            *out = (hal_input_t){HAL_IN_BATTERY, 0};
+            *out = (hal_input_t){.type = HAL_IN_BATTERY};
             return true;
-        default: break;  // PMIC key diagnostics: ignore
+        default: continue;  // PMIC key diagnostics
         }
+        out->arg = 0;
+        const int64_t age_us = esp_timer_get_time() - ev.at_us;
+        if (age_us > s_max_key_age_us) s_max_key_age_us = age_us;
+        out->at_ms = hal_now_ms() - age_us / 1000;
+        return true;
     }
-    return poll_imu(out);
+    int64_t delta;
+    if (net_time_take_result(&delta)) {
+        *out = (hal_input_t){.type = HAL_IN_TIME_JUMP, .arg = delta};
+        return true;
+    }
+    if (s_have_imu) {
+        s_have_imu = false;
+        *out = s_imu_event;
+        return true;
+    }
+    int peer;
+    if (peers_take(&peer)) {
+        *out = (hal_input_t){.type = HAL_IN_PEER, .arg = peer};
+        return true;
+    }
+    return false;
 }
 
 // ---- power ------------------------------------------------------------------------
@@ -382,9 +441,11 @@ void hal_power_get(hal_power_t *out)
     const int64_t now = esp_timer_get_time();
     if (s_power_read_us == 0 || now - s_power_read_us > POWER_PERIOD_US) {
         board_pmic_status_t st;
-        board_pmic_status(&st);
+        board_pmic_status(&st, false);
         s_power = (hal_power_t){
-            .vbus = st.vbus,
+            .valid = st.ok,
+            .charger_fault = !st.charger_verified,
+            .vbus = st.ok ? st.vbus : s_power.vbus,
             .charging = st.charging,
             .charge_done = st.charge_done,
             .battery_present = st.battery,
@@ -405,10 +466,14 @@ void hal_set_activity(hal_activity_t a)
     pm_update();
 }
 
-void hal_power_off(void)
+bool hal_power_off(void)
 {
+    hal_power_t power;
+    s_power_read_us = 0;
+    hal_power_get(&power);
+    if (!power.valid || power.vbus) return false;
     ESP_LOGW(TAG, "powering off (idle off the dock, or battery critical)");
-    board_pmic_power_off();
+    return board_pmic_power_off();
 }
 
 // ---- display ----------------------------------------------------------------------
@@ -441,11 +506,6 @@ void hal_audio_stop(void)
     board_audio_stop();
 }
 
-bool hal_audio_busy(void)
-{
-    return board_audio_busy();
-}
-
 // ---- persistence ------------------------------------------------------------------
 
 bool hal_persist_load(const char *key, void *buf, size_t len)
@@ -456,7 +516,7 @@ bool hal_persist_load(const char *key, void *buf, size_t len)
 
 bool hal_persist_save(const char *key, const void *buf, size_t len)
 {
-    if (!s_nvs) return false;
+    if (!open_store()) return false;
     if (nvs_set_blob(s_nvs, key, buf, len) != ESP_OK) return false;
     return nvs_commit(s_nvs) == ESP_OK;
 }

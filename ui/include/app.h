@@ -24,7 +24,6 @@ extern "C" {
 #define APP_POWER_OFF_AFTER_MS (45 * 60 * 1000)  // idle or paused off the dock: whole puck off
 #define APP_DOCK_SHIFT_PX 6                      // largest burn-in offset, also the fill's bleed
 
-#define APP_DEFAULT_READY_S (5 * 60)
 
 #define APP_LOW_BATTERY_PCT 15        // warn on screen
 #define APP_CRITICAL_BATTERY_MV 3350  // idle off the dock below this: power off
@@ -79,6 +78,7 @@ typedef struct {
     bool screen_off;          // display is off: touch only wakes
     bool missed_valid;        // an alarm rang out unanswered (idle only): show "rang at"
     int missed_hour, missed_min;
+    bool save_failed;         // reset recovery is degraded until a retry succeeds
     bool low_battery;         // off the dock and under APP_LOW_BATTERY_PCT
     bool battery_empty;       // about to switch off: say so
     bool wake_only;           // screen is on only for another puck's banner: touch and PWR just wake

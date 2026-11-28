@@ -13,7 +13,9 @@
     accessors in `include/bsp/esp32_s3_touch_amoled_1_8.h` and `esp32_s3_touch_amoled_1_8.c`.
   - `bsp_audio_channels_disable()`: `bsp_audio_init()` leaves both I2S channels enabled,
     which holds a power-management lock and blocks light sleep. We disable them after
-    init; `esp_codec_dev` then enables TX only while a chime plays.
+    initialization. The speaker handle is duplex, so the codec can enable both TX and RX during playback.
+  - Register the CO5300 through the generic SPI/QSPI display port so the draw buffer is released at transfer completion.
+  - Keep the touch interrupt registration and use a read callback that cancels a failed sample without aborting the timer.
 - Note: the BSP does not drive the TCA9554 at all. LCD reset (EXIO0), display power
   (EXIO1) and touch reset (EXIO2) float high on the expander's power-on pull-ups. Our
   `board` component drives them explicitly.
@@ -26,14 +28,14 @@
 - License: MIT (per file headers, author Lewis He).
 - Why vendored: not on the Espressif registry. This copy is the one Waveshare builds
   under ESP-IDF 5.5 for this exact board.
-- No local changes.
+- Local changes in `XPowersCommon.tpp` and `XPowersAXP2101.tpp` propagate a failed single-byte callback read as an error and read all three target-voltage bits. The chip probe leaves the TS ADC untouched until the board verifies charger disable.
 - Known defects in this copy, worked around in `board/board_pmic.cpp` (which writes the
   charge registers itself and reads them back):
   - `setChargerTerminationCurr()` reads REG 63H and writes the result to REG 62H, the
     constant-current register. Called after `setChargerConstantCurr()`, it replaces the
     charge current. **Do not call it.**
   - `setPrechargeCurr()` masks two bits of a four-bit field, `setChargeTargetVoltage()` two
-    bits of a three-bit field: old high bits survive, and the getters hide them.
+    bits of a three-bit field. Old high bits can survive those setters.
 
 **Do not flash Waveshare's `90_axp2101_pmu` example onto a puck.** It sets 400 mA charge
 current, which is 2C for the 200 mAh cell.

@@ -37,6 +37,17 @@ static uint16_t s_fb[W * H];
 static bool s_pressed;
 static int32_t s_tx, s_ty;
 static int s_failures;
+static bool s_skip_pixels;
+
+// During unattended intervals keep the normal LVGL layout, tick and refresh
+// cadence. Only the final framebuffer is observed, when a screenshot is taken.
+static void headless_invalid_area(lv_event_t *e)
+{
+    if (s_skip_pixels) {
+        lv_area_t *area = lv_event_get_param(e);
+        *area = (lv_area_t){0, 0, 0, 0};
+    }
+}
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
@@ -59,6 +70,7 @@ lv_display_t *headless_display_create(void)
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(d, s_fb, NULL, sizeof s_fb, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush_cb);
+    lv_display_add_event_cb(d, headless_invalid_area, LV_EVENT_INVALIDATE_AREA, NULL);
     lv_indev_t *t = lv_indev_create();
     lv_indev_set_type(t, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(t, touch_read);
@@ -152,6 +164,30 @@ static void exec(char *cmd)
     char s[256];
     if (!strcmp(op, "wait") && sscanf(rest, "%d", &a) == 1) {
         run_ms(a);
+    } else if (!strcmp(op, "advance") && sscanf(rest, "%d", &a) == 1) {
+        s_skip_pixels = true;
+        run_ms(a);
+        s_skip_pixels = false;
+        lv_obj_invalidate(lv_screen_active());
+    } else if (!strcmp(op, "stall") && sscanf(rest, "%d", &a) == 1 && a >= 0) {
+        sim_advance_ms(a);  // hardware time passes while the controller cannot run
+    } else if (!strcmp(op, "queue") && sscanf(rest, "%255s", s) == 1) {
+        if (!sim_control(s)) s_failures++;
+    } else if (!strcmp(op, "expect_chime") && sscanf(rest, "%d", &a) == 1) {
+        if (sim_last_chime() != a) {
+            printf("FAIL expected chime %d, last %d\n", a, sim_last_chime());
+            s_failures++;
+        }
+    } else if (!strcmp(op, "expect_setting")) {
+        bool found = false;
+        for (int i = 0; i < APP_SET_COUNT; i++) {
+            snprintf(s, sizeof s, "%s=%s", app_setting_label(i), app_setting_value(i));
+            if (!strcmp(s, rest)) found = true;
+        }
+        if (!found) {
+            printf("FAIL expected setting %s\n", rest);
+            s_failures++;
+        }
     } else if (!strcmp(op, "tap") && sscanf(rest, "%d %d", &a, &b) == 2) {
         s_tx = a, s_ty = b, s_pressed = true;
         run_ms(80);
@@ -210,9 +246,9 @@ static void exec(char *cmd)
             printf("cannot write %s\n", s);
             s_failures++;
         }
-    } else if (!strcmp(op, "expect_label")) {
-        if (!has_label(lv_screen_active(), rest)) {
-            printf("FAIL missing label '%s'\n", rest);
+    } else if (!strcmp(op, "expect_label") || !strcmp(op, "expect_no_label")) {
+        if (has_label(lv_screen_active(), rest) != !strcmp(op, "expect_label")) {
+            printf("FAIL label visibility for '%s'\n", rest);
             s_failures++;
         } else {
             printf("ok   label '%s'\n", rest);

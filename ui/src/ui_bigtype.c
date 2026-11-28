@@ -1562,6 +1562,7 @@ void ui_create(const app_view_t *v)
 
 void ui_update(const app_view_t *v)
 {
+    const char *fault = v->power.charger_fault ? "CHECK CHARGER" : v->save_failed ? "CHANGES NOT SAVED" : NULL;
     if (!s_root) return;
 
     if (v->run_id != s_run_id) {
@@ -1616,6 +1617,9 @@ void ui_update(const app_view_t *v)
         } else if (v->low_battery) {
             snprintf(buf, sizeof buf, "LOW BATTERY");
             hdr_color(C_WARN);
+        } else if (fault) {
+            snprintf(buf, sizeof buf, "%s", fault);
+            hdr_color(C_WARN);
         } else if (v->state == KT_STATE_DISMISSED) {
             snprintf(buf, sizeof buf, "DONE");
             hdr_color(s_accent);
@@ -1638,6 +1642,9 @@ void ui_update(const app_view_t *v)
         set_time(m, buf);
         if (m == M_PAUSED && v->battery_empty) {
             snprintf(buf, sizeof buf, "EMPTY: PUT ON DOCK");
+            hdr_color(C_WARN);
+        } else if (fault) {
+            snprintf(buf, sizeof buf, "%s", fault);
             hdr_color(C_WARN);
         } else if (m == M_PAUSED) {
             // How long it has been paused, counting from the press, so a forgotten pause
@@ -1691,7 +1698,9 @@ void ui_update(const app_view_t *v)
         break;
     }
     case M_DOCK: {
-        if (v->missed_valid) {
+        if (fault) {
+            snprintf(buf, sizeof buf, "%s", fault);
+        } else if (v->missed_valid) {
             kt_format_clock(v->missed_hour, v->missed_min, v->clock_24h, t, sizeof t);
             snprintf(buf, sizeof buf, "rang at %s", t);
         } else if (v->power.charge_done) {
@@ -1710,8 +1719,8 @@ void ui_update(const app_view_t *v)
         if (v->power.battery_pct < 0) snprintf(buf, sizeof buf, "PUCK %d  -  CLOCK %s", v->puck->id, clock);
         else snprintf(buf, sizeof buf, "PUCK %d  -  %d%%  -  CLOCK %s", v->puck->id, v->power.battery_pct, clock);
         set_text(s_set_info, 4, buf);
-        set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : "SETTINGS");
-        hdr_color(v->battery_empty ? C_WARN : s_accent);
+        set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : "SETTINGS");
+        hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
         for (int i = 0; i < APP_SET_COUNT; i++) set_text(s_set_val[i], 6 + i, app_setting_value((app_setting_t)i));
         break;
     }
@@ -1745,7 +1754,7 @@ void ui_update(const app_view_t *v)
         s_wake_only = false;
     }
 
-    const bool banner = v->peer_id && !v->battery_empty && m != M_ALARM && m != M_SETTINGS && m != M_OFF;
+    const bool banner = v->peer_id && !fault && !v->battery_empty && m != M_ALARM && m != M_SETTINGS && m != M_OFF;
     show(s_banner, banner);
     if (banner) {
         if (v->peer_accent != s_banner_color) {

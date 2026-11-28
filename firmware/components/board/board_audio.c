@@ -2,6 +2,7 @@
 // esp_codec_dev handle. Notes are synthesized by the shared bell synth (kt/chime.h); the
 // codec and amp are opened per pattern and closed afterwards to save power.
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "board.h"
@@ -29,8 +30,7 @@ static SemaphoreHandle_t s_lock;
 static board_note_t s_notes[MAX_NOTES];
 static size_t s_count;
 static int s_volume;
-static volatile uint32_t s_generation;  // bumped by play/stop; playback aborts on change
-static volatile bool s_busy;
+static _Atomic uint32_t s_generation;  // bumped by play/stop; playback aborts on change
 
 // Render the pattern with the shared bell synth (core/src/chime.c) in small chunks, so
 // a new play() or stop() cuts in within ~16 ms.
@@ -48,6 +48,7 @@ static void play_pattern(const board_note_t *notes, size_t count, int volume, ui
 static void audio_task(void *arg)
 {
     (void)arg;
+    uint32_t consumed = 0;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
@@ -61,9 +62,10 @@ static void audio_task(void *arg)
         volume = s_volume;
         gen = s_generation;
         xSemaphoreGive(s_lock);
+        if (gen == consumed) continue;
+        consumed = gen;
         if (count == 0) continue;
 
-        s_busy = true;
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16,
             .channel = 1,
@@ -76,7 +78,6 @@ static void audio_task(void *arg)
         } else {
             ESP_LOGE(TAG, "codec open failed");
         }
-        s_busy = false;
     }
 }
 
@@ -117,9 +118,4 @@ void board_audio_stop(void)
     s_count = 0;
     s_generation++;
     xSemaphoreGive(s_lock);
-}
-
-bool board_audio_busy(void)
-{
-    return s_busy;
 }

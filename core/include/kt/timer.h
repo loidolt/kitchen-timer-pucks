@@ -18,6 +18,7 @@
 extern "C" {
 #endif
 
+#define KT_DEFAULT_DURATION_S (5 * 60)
 #define KT_MAX_DURATION_S (24 * 60 * 60)
 
 // Auto-return to idle when a time is set but never started.
@@ -117,7 +118,7 @@ const char *kt_state_name(kt_state_t s);
 typedef struct {
     uint16_t version;
     uint8_t state;
-    uint8_t reserved;
+    uint8_t clock_unknown;   // formerly zero-filled padding in version 2
     int32_t last_s;
     int64_t end_ms;
     int32_t remaining_ms;
@@ -130,7 +131,13 @@ typedef struct {
     uint32_t checksum;
 } kt_saved_t;
 
-void kt_timer_save(const kt_timer_t *t, int64_t now_ms, kt_saved_t *out);
+void kt_timer_save_with_clock(const kt_timer_t *t, int64_t now_ms, bool clock_valid, kt_saved_t *out);
+
+// Use when the caller already has a trusted wall clock.
+static inline void kt_timer_save(const kt_timer_t *t, int64_t now_ms, kt_saved_t *out)
+{
+    kt_timer_save_with_clock(t, now_ms, true, out);
+}
 
 // Restore after boot. `time_valid` is false when the RTC lost time (battery fully
 // removed); a running timer then comes back PAUSED with its last known remaining time.

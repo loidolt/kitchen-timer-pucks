@@ -137,7 +137,7 @@ public:
         uint8_t val = 0;
         if (thisReadRegCallback) {
             if (thisReadRegCallback(__addr, reg, &val, 1) != 0) {
-                return 0;
+                return -1;
             }
             return val;
         }

@@ -73,7 +73,8 @@ void board_display_flip(bool flipped);   // 180 degrees via panel + touch mirror
 // ---- PMIC (AXP2101) ---------------------------------------------------------------
 
 typedef struct {
-    bool ok;
+    bool ok;               // fresh VBUS and charge status
+    bool charger_verified;
     bool vbus;
     bool battery;
     bool charging;
@@ -88,7 +89,8 @@ typedef struct {
 } board_pmic_status_t;
 
 esp_err_t board_pmic_init(void);
-void board_pmic_status(board_pmic_status_t *out);
+void board_pmic_log_defaults(void);
+void board_pmic_status(board_pmic_status_t *out, bool verify_config);
 
 enum {
     BOARD_PMIC_IRQ_VBUS_IN = 1 << 0,
@@ -104,7 +106,7 @@ enum {
 uint32_t board_pmic_take_irqs(void);
 
 // Full power-off. Comes back on with a PWR press (or VBUS insert: to be verified).
-void board_pmic_power_off(void);
+bool board_pmic_power_off(void);
 
 // ---- IMU (QMI8658) ----------------------------------------------------------------
 
@@ -117,6 +119,8 @@ bool board_imu_read(float *ax, float *ay, float *az);
 esp_err_t board_rtc_init(void);
 // UTC seconds since epoch. Returns false if the RTC lost time (oscillator-stop flag).
 bool board_rtc_get(int64_t *utc_s);
+// Hold and verify STOP before committing a timer in a new clock epoch.
+esp_err_t board_rtc_hold(void);
 esp_err_t board_rtc_set(int64_t utc_s);
 
 // ---- Audio (ES8311 + NS4150B speaker amp) -----------------------------------------
@@ -127,7 +131,6 @@ esp_err_t board_audio_init(void);
 // Replace whatever is playing. Notes are copied (max 32).
 void board_audio_play(const board_note_t *notes, size_t count, int volume);
 void board_audio_stop(void);
-bool board_audio_busy(void);
 
 // ---- Input polling ----------------------------------------------------------------
 

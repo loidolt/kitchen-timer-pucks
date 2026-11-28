@@ -39,7 +39,7 @@ The docs site is built from [`docs/`](docs/) with MkDocs:
 ## Status
 
 Phases 0–4 (bring-up, timer core, UI, power, polish) are coded, built and simulator-tested;
-**hardware testing is in progress**. Details: [status table](https://loidolt.github.io/kitchen-timer-pucks/#status).
+**hardware testing is pending**. Details: [status table](https://loidolt.github.io/kitchen-timer-pucks/#status).
 
 ## Quick start (no board needed)
 

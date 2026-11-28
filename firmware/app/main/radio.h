@@ -19,6 +19,8 @@ typedef enum {
 bool radio_prepare(void);
 bool radio_acquire(radio_user_t user);  // false if the Wi-Fi stack failed to start
 void radio_release(radio_user_t user);
-bool radio_in_use(void);
+bool radio_sync_in_use(void);
+// Retry a pending stop or channel change after asynchronous disconnect.
+void radio_service(void);
 // Back to the ESP-NOW channel after a station connection ended.
 void radio_park_channel(void);

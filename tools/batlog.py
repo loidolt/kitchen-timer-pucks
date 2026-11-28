@@ -46,6 +46,9 @@ def main():
     running = sum(1 for r in rows if r[3] == 1)
     print(f'{len(rows)} samples over {hours:.1f} h ({running} while a timer ran)')
     print(f'battery {mv0} -> {mv1} mV, {p0} -> {p1} %')
+    if hours <= 0:
+        print("No positive elapsed interval for a discharge estimate.")
+        return
     if p0 != 255 and p1 != 255 and p0 > p1:
         per_hour = (p0 - p1) / hours
         print(f'gauge: {per_hour:.1f} %/h  ->  about {100 / per_hour:.1f} h from full')

@@ -7,7 +7,7 @@
 #include "hal.h"
 
 void peers_init(uint8_t my_id, uint32_t accent_rgb, uint8_t chime);
-void peers_set_listen(bool on);      // the HAL turns this on only while docked
+bool peers_set_listen(bool on);      // the HAL turns this on only while docked
 void peers_announce(bool alarming);  // short broadcast burst
 void peers_poll(void);               // call often: ends send bursts
 bool peers_busy(void);               // a send burst is in progress (keep awake)

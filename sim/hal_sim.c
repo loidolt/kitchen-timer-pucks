@@ -28,6 +28,7 @@ static uint64_t s_last_real_ms;
 static int s_speed = 1;
 
 static bool s_docked;
+static bool s_save_fail, s_rtc_write_fail, s_rtc_hold_fail, s_rtc_stopped;
 static bool s_face_down;
 static bool s_rot180;
 static double s_battery = 82.0;  // percent
@@ -39,6 +40,7 @@ static lv_obj_t *s_overlay;
 static hal_activity_t s_activity = HAL_ACT_ACTIVE;
 static int s_power_offs;
 static int s_announces;
+static int s_last_chime = -1;
 static bool s_peer_listen, s_peer_alarm[5], s_auto_rotate;
 static hal_peer_t s_peer_info[5];
 
@@ -48,11 +50,11 @@ static SDL_AudioDeviceID s_audio;
 static hal_input_t s_queue[QLEN];
 static int s_qhead, s_qtail;
 
-static void push(hal_input_type_t type, int32_t arg)
+static void push(hal_input_type_t type, int64_t arg)
 {
     const int next = (s_qtail + 1) % QLEN;
     if (next == s_qhead) return;  // full: drop, like the board would
-    s_queue[s_qtail] = (hal_input_t){type, arg};
+    s_queue[s_qtail] = (hal_input_t){type, arg, s_virtual_ms};
     s_qtail = next;
 }
 
@@ -170,23 +172,35 @@ bool sim_control(const char *n)
         s_face_down = false;
         push(HAL_IN_FACE_UP, 0);
     } else if (!strcmp(n, "rotate")) {
+        if (!s_auto_rotate) return true;
         s_rot180 = !s_rot180;
         if (s_disp) lv_display_set_rotation(s_disp, s_rot180 ? LV_DISPLAY_ROTATION_180 : LV_DISPLAY_ROTATION_0);
         push(HAL_IN_ROTATION, s_rot180 ? HAL_ROT_180 : HAL_ROT_0);
     } else if (!strcmp(n, "jump")) {
-        // SNTP-style correction: clock was 60 s slow. As on the device, the clock is
-        // stepped when the event is delivered (hal_input_poll), not here.
-        push(HAL_IN_TIME_JUMP, 60);
+        // The controller applies this proposal after committing the rebased snapshot.
+        push(HAL_IN_TIME_JUMP, 60000);
     } else if (!strcmp(n, "jump_back")) {
-        push(HAL_IN_TIME_JUMP, -60);
+        push(HAL_IN_TIME_JUMP, -60000);
     } else if (!strcmp(n, "jump_first")) {
         // First sync of a clock that sat at 1970: decades forward.
-        push(HAL_IN_TIME_JUMP, 1700000000);
-    } else if (!strcmp(n, "reset")) {
+        push(HAL_IN_TIME_JUMP, s_clock_valid ? 1700000000000LL : 1798133400000LL - s_epoch_ms);
+    } else if (!strcmp(n, "jump_900ms")) {
+        push(HAL_IN_TIME_JUMP, 900);
+    } else if (!strcmp(n, "storage_fail") || !strcmp(n, "storage_ok")) {
+        s_save_fail = !strcmp(n, "storage_fail");
+    } else if (!strcmp(n, "rtc_write_fail") || !strcmp(n, "rtc_write_ok")) {
+        s_rtc_write_fail = !strcmp(n, "rtc_write_fail");
+    } else if (!strcmp(n, "rtc_hold_fail") || !strcmp(n, "rtc_hold_ok")) {
+        s_rtc_hold_fail = !strcmp(n, "rtc_hold_fail");
+    } else if (!strcmp(n, "reset") || !strcmp(n, "reset_clock_lost")) {
         // Brownout / watchdog reset: drop RAM state, keep "flash" and the RTC.
         printf("[sim] reset\n");
         s_qhead = s_qtail = 0;
         app_deinit();
+        if (s_rtc_stopped || !strcmp(n, "reset_clock_lost")) {
+            s_clock_valid = false;
+            s_epoch_ms = 1000 - s_virtual_ms;  // boot near 1970 without a valid RTC
+        }
         s_display_on = true;
         s_brightness = 100;
         if (s_overlay) overlay_apply();
@@ -201,10 +215,11 @@ bool sim_control(const char *n)
         const bool on = toggle ? !s_peer_alarm[id] : n[5] == 'a';
         s_peer_alarm[id] = on;
         s_peer_info[id] = (hal_peer_t){.accent_rgb = k_accents[id - 1], .chime = (uint8_t)(id - 1)};
-        if (s_peer_listen) push(HAL_IN_PEER, on ? id : -id);
+        if (s_docked && s_peer_listen) push(HAL_IN_PEER, on ? id : -id);
         else printf("[sim] peer %d message ignored: not listening\n", id);
     } else if (!strcmp(n, "clock_unset") || !strcmp(n, "clock_set")) {
         s_clock_valid = !strcmp(n, "clock_set");
+        s_rtc_stopped = !s_clock_valid;
     } else if (!strcmp(n, "battery_unknown")) {
         s_battery_known = false;
         push(HAL_IN_BATTERY, 0);
@@ -264,6 +279,23 @@ bool hal_time_valid(void)
     return s_clock_valid;
 }
 
+bool hal_clock_hold(int64_t delta_ms)
+{
+    (void)delta_ms;
+    if (s_rtc_hold_fail) return false;
+    s_rtc_stopped = true;
+    return true;
+}
+
+bool hal_clock_finish(int64_t delta_ms, bool snapshot_committed)
+{
+    if (!snapshot_committed) return false;
+    s_epoch_ms += delta_ms;
+    s_clock_valid = true;
+    if (!s_rtc_write_fail) s_rtc_stopped = false;
+    return true;
+}
+
 void hal_local_hm(int64_t utc_ms, int *hour, int *minute)
 {
     const time_t t = (time_t)(utc_ms / 1000);
@@ -275,12 +307,17 @@ void hal_local_hm(int64_t utc_ms, int *hour, int *minute)
 
 // ---- HAL: input -------------------------------------------------------------------
 
+void hal_service(void)
+{
+    // Simulated peripherals advance with virtual time.
+}
+
 bool hal_input_poll(hal_input_t *out)
 {
     if (s_qhead == s_qtail) return false;
     *out = s_queue[s_qhead];
     s_qhead = (s_qhead + 1) % QLEN;
-    if (out->type == HAL_IN_TIME_JUMP) s_epoch_ms += (int64_t)out->arg * 1000;
+    out->at_ms += s_epoch_ms;
     return true;
 }
 
@@ -289,6 +326,7 @@ bool hal_input_poll(hal_input_t *out)
 void hal_power_get(hal_power_t *out)
 {
     *out = (hal_power_t){
+        .valid = true,
         .vbus = s_docked,
         .charging = s_docked && s_battery < 100,
         .charge_done = s_docked && s_battery >= 100,
@@ -303,10 +341,11 @@ void hal_set_activity(hal_activity_t a)
     s_activity = a;
 }
 
-void hal_power_off(void)
+bool hal_power_off(void)
 {
     s_power_offs++;
     printf("[sim] power off requested\n");
+    return true;
 }
 
 int sim_announce_count(void)
@@ -354,6 +393,11 @@ void hal_display_set_on(bool on)
 void hal_audio_play(const hal_note_t *notes, size_t count, int volume)
 {
     printf("[sim] chime: %zu notes, volume %d\n", count, volume);
+    s_last_chime = -1;
+    for (unsigned id = 0; id < KT_CHIME_COUNT; id++) {
+        const kt_chime_t *c = kt_chime(id);
+        if (count >= c->count && !memcmp(notes, c->notes, c->count * sizeof(*notes))) s_last_chime = (int)id;
+    }
     if (!s_audio) return;
     // Same synth as the firmware (core/src/chime.c), so what you hear is what she hears.
     const uint32_t ms = kt_synth_length_ms(notes, count);
@@ -368,14 +412,15 @@ void hal_audio_play(const hal_note_t *notes, size_t count, int volume)
     free(pcm);
 }
 
-void hal_audio_stop(void)
+int sim_last_chime(void)
 {
-    if (s_audio) SDL_ClearQueuedAudio(s_audio);
+    return s_last_chime;
 }
 
-bool hal_audio_busy(void)
+void hal_audio_stop(void)
 {
-    return s_audio && SDL_GetQueuedAudioSize(s_audio) > 0;
+    s_last_chime = -1;
+    if (s_audio) SDL_ClearQueuedAudio(s_audio);
 }
 
 // ---- HAL: persistence -------------------------------------------------------------
@@ -400,14 +445,19 @@ bool hal_persist_save(const char *key, const void *buf, size_t len)
 {
     char path[512];
     key_path(key, path, sizeof path);
-    FILE *f = fopen(path, "wb");
+    if (s_save_fail) return false;
+    char tmp[520];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
     if (!f) {
         fprintf(stderr, "[sim] save %s: %s\n", path, strerror(errno));
         return false;
     }
-    const bool ok = fwrite(buf, 1, len, f) == len;
-    fclose(f);
-    return ok;
+    const bool written = fwrite(buf, 1, len, f) == len;
+    const bool closed = fclose(f) == 0;
+    if (written && closed && rename(tmp, path) == 0) return true;
+    remove(tmp);
+    return false;
 }
 
 // ---- HAL: other pucks -------------------------------------------------------------
@@ -433,6 +483,10 @@ bool hal_peer_get(int id, hal_peer_t *out)
 void hal_set_auto_rotate(bool on)
 {
     s_auto_rotate = on;
+    if (!on && s_rot180) {
+        s_rot180 = false;
+        if (s_disp) lv_display_set_rotation(s_disp, LV_DISPLAY_ROTATION_0);
+    }
 }
 
 // ---- HAL: identity ----------------------------------------------------------------

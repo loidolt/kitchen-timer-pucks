@@ -13,6 +13,12 @@ Every pin below cites its source. Where sources disagree or say nothing, it is m
 | [PMU] | same repo, `examples/esp-idf/90_axp2101_pmu/main/port_axp2101.cpp` (vendored XPowersLib) | commit 01fd320 |
 | [DOCS] | `https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.8`, sections "Version Compatibility Notes", "Onboard Resources" | read 2026-11-27 |
 
+## Register references
+
+- Charger enable and gauge share 18h. Charge current, precharge, termination and target voltage occupy 61h–64h. The V2 two-wire pack uses fixed TS input (50h bit 4), with TS ADC measurement off (30h bit 1). The input limit is in 16h and the power-key controls are in 22h and 27h. For the read-only boot dump, 14h/1Ah/24h/69h describe system voltage, warning thresholds, power-down voltage and CHGLED. The DCDC and LDO blocks start at 80h and 90h. [AXP2101 datasheet, register map](https://files.waveshare.com/wiki/common/X-power-AXP2101_SWcharge_V1.0.pdf)
+- Control_1 holds STOP and the hour format. Calendar registers 04h–0Ah contain the oscillator-stop flag and BCD date/time. [PCF85063A datasheet, registers and STOP function](https://www.nxp.com/docs/en/data-sheet/PCF85063A.pdf)
+- The IMU driver uses WHO_AM_I (00h), CTRL1/2/7 (02h/03h/08h), the accelerometer output beginning at 35h and RESET (60h). [QMI8658A datasheet, register tables](https://files.waveshare.com/wiki/common/QMI8658A_Datasheet_Rev_A.pdf)
+
 ## Board revision
 
 [DOCS] lists two versions, identified by a label on the back:
@@ -88,7 +94,7 @@ the ESP32 from deep sleep as the board ships.
   ([PMU] enables `XPOWERS_AXP2101_PKEY_SHORT_IRQ | PKEY_LONG_IRQ`). The AXP2101 also uses
   `PWRON` to power the board on, and a long hold powers it off. The off-time is set in AXP2101
   registers, and [DOCS] says 6 s. Firmware sets it to 10 s (`board_pmic.cpp`,
-  `setPowerKeyPressOffTime`) and treats 1.5 s as its own long press. **VERIFY** on the
+  registers 22h and 27h) and treats 1.5 s as its own long press. **VERIFY** on the
   board that the hold really takes 10 s ([checklist, Phase 0 "Keys"](hardware-test.md#keys)).
 - **BOOT** (Key1): GPIO0, low = pressed, direct GPIO, can wake from any sleep.
 
@@ -123,7 +129,7 @@ the ESP32 from deep sleep as the board ships.
 | CST820 touch | `espressif/esp_lcd_touch_cst816s` 1.1.2 | pulled in by the BSP |
 | Expander | `espressif/esp_io_expander_tca9554` 2.0.3 | pulled in by the BSP |
 | LVGL 9 + port | `lvgl/lvgl` 9.x, `espressif/esp_lvgl_port` 2.x | |
-| AXP2101 | XPowersLib (C++), vendored by Waveshare's IDF example [PMU] | Not on the registry. Vendor it as a git submodule |
+| AXP2101 | XPowersLib (C++), vendored by Waveshare's IDF example [PMU] | Vendored source in `firmware/components/XPowersLib` |
 | QMI8658 | `waveshare/qmi8658` 2.0.2, or `lewisxhe/sensorlib` 0.4.1 | |
 | PCF85063 | `waveshare/pcf85063a` 2.1.0, or SensorLib | |
 | ES8311 | `espressif/esp_codec_dev` (the BSP pins ~1.5) | |

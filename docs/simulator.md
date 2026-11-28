@@ -22,9 +22,9 @@ cmake -S sim -B build/sim -G Ninja && cmake --build build/sim
 | Space / L | PWR short / long |
 | B / N | BOOT short (+1 min, or repeat last) / long |
 | D | dock / undock |
-| M / F / R | motion / flip face-down / rotate 180° |
+| M / F / R | motion / flip face-down / rotate 180° when enabled in Settings |
 | J | clock correction +60 s (SNTP) |
-| P | puck 2's alarm on / off (alarm sync) |
+| P | puck 2's alarm on / off (received on the dock when peer listening is enabled) |
 | N on the ready screen | settings |
 | X | reset (brownout): restores from saved state |
 | `]` `[` `0` | time 4x faster / slower / real time |
@@ -41,11 +41,15 @@ Headless mode runs scripts and saves screenshots (used for UI checks and mockups
 ./build/sim/puck_sim --headless --fresh --script sim/scripts/smoke.txt
 ```
 
-The same smoke script as a test (CI runs it):
+The test suite includes the smoke script and reset, storage-failure and clock-correction regressions.
 
 ```bash
 ctest --test-dir build/sim
 ```
+
+In scripts, `wait` renders intervening frames. `advance` runs the same LVGL timers and input
+cadence while skipping intermediate pixel drawing. `queue` and `stall` let the recovery test
+place a press before expiry and deliver it after the deadline.
 
 The screenshots on this site are made this way, by `tools/docs_shots.sh`.
 

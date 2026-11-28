@@ -590,25 +590,9 @@ static lv_display_t *bsp_display_lcd_init()
             .swap_bytes = true,
 #endif
         }};
-    const lvgl_port_display_rgb_cfg_t rgb_cfg = {
-        .flags = {
-#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE
-            .bb_mode = 1,
-#else
-            .bb_mode = 0,
-#endif
-#if CONFIG_BSP_DISPLAY_LVGL_AVOID_TEAR
-            .avoid_tearing = true,
-#else
-            .avoid_tearing = false,
-#endif
-        }};
-
-#if CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE
-    ESP_LOGW(TAG, "CONFIG_BSP_LCD_RGB_BOUNCE_BUFFER_MODE");
-#endif
-
-    lv_display_t *disp = lvgl_port_add_disp_rgb(&disp_cfg, &rgb_cfg);
+    // kitchen-timer-pucks patch: CO5300 uses QSPI. Release the LVGL draw
+    // buffer on the panel I/O transfer-complete callback.
+    lv_display_t *disp = lvgl_port_add_disp(&disp_cfg);
     if (!disp)
     {
         return NULL;
@@ -627,6 +611,31 @@ static lv_display_t *bsp_display_lcd_init()
     return disp;
 }
 
+// kitchen-timer-pucks patch: keep the port's interrupt-driven input registration.
+// Its default callback aborts the application on a failed I2C sample.
+static void bsp_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    static bool wait_for_lift;
+    esp_lcd_touch_point_data_t point;
+    uint8_t count = 0;
+    esp_err_t err = esp_lcd_touch_read_data(tp);
+    if (err == ESP_OK) err = esp_lcd_touch_get_data(tp, &point, &count, 1);
+    if (err != ESP_OK) {
+        // Cancel an in-progress contact so a failed read cannot click its target.
+        wait_for_lift = true;
+        lv_indev_reset(indev, NULL);
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+    if (!count) wait_for_lift = false;
+    if (wait_for_lift) count = 0;
+    data->state = count ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    if (count) {
+        data->point.x = point.x;
+        data->point.y = point.y;
+    }
+}
+
 static lv_indev_t *bsp_display_indev_init(lv_display_t *disp)
 {
     BSP_ERROR_CHECK_RETURN_NULL(bsp_touch_new(NULL, &tp));
@@ -638,7 +647,11 @@ static lv_indev_t *bsp_display_indev_init(lv_display_t *disp)
         .handle = tp,
     };
 
-    return lvgl_port_add_touch(&touch_cfg);
+    lvgl_port_lock(0);
+    lv_indev_t *indev = lvgl_port_add_touch(&touch_cfg);
+    if (indev) lv_indev_set_read_cb(indev, bsp_touch_read);
+    lvgl_port_unlock();
+    return indev;
 }
 
 /**********************************************************************************************************

@@ -8,6 +8,7 @@
 // debounce (seen by one poll or none), the AXP2101's own short-press IRQ is turned into
 // a PWR_SHORT when polling did not report a press around the same time.
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "board.h"
@@ -24,14 +25,19 @@ static const char *TAG = "input";
 #define PMIC_FALLBACK_WINDOW_MS 400
 
 static QueueHandle_t s_queue;
-static volatile uint32_t s_poll_ms = 50;
+static _Atomic uint32_t s_poll_ms = 50;
 static board_input_raw_t s_raw;
 static portMUX_TYPE s_raw_mux = portMUX_INITIALIZER_UNLOCKED;
 
+static void emit_at(board_event_type_t type, int64_t at_us)
+{
+    const board_event_t ev = {.type = type, .at_us = at_us};
+    if (xQueueSend(s_queue, &ev, 0) != pdTRUE) ESP_LOGW(TAG, "queue full, dropped %s", board_event_name(type));
+}
+
 static void emit(board_event_type_t type)
 {
-    const board_event_t ev = {.type = type, .at_us = esp_timer_get_time()};
-    if (xQueueSend(s_queue, &ev, 0) != pdTRUE) ESP_LOGW(TAG, "queue full, dropped %s", board_event_name(type));
+    emit_at(type, esp_timer_get_time());
 }
 
 static void input_task(void *arg)
@@ -51,40 +57,33 @@ static void input_task(void *arg)
     // Idle levels (PWR up, both active-low interrupt lines high) until the first good read.
     const uint8_t exio_idle = (1u << BOARD_EXIO_AXP_IRQ) | (1u << BOARD_EXIO_RTC_INT);
     uint8_t exio = exio_idle;
-    int read_fails = 0;
+
 
     for (;;) {
         const int64_t now = esp_timer_get_time() / 1000;
         polls++;
 
-        // A failed read keeps the last sample, so one bus glitch in the middle of a hold
-        // does not look like a release (which would turn "cancel" into "pause"). If the
-        // bus stays down, fall back to idle levels: a stale "pressed" must never grow
-        // into a long press.
-        uint8_t fresh = 0;
-        if (board_exio_read(&fresh) == ESP_OK) {
-            exio = fresh;
-            read_fails = 0;
-        } else {
-            errors++;
-            if (++read_fails >= 3) exio = exio_idle;
-        }
+        // An unavailable sample cannot prove a press, release or long hold.
+        uint8_t fresh;
+        const bool sample_ok = board_exio_read(&fresh) == ESP_OK;
+        if (sample_ok) exio = fresh;
+        else errors++;
         bool pwr_down = exio & (1u << BOARD_EXIO_PWR_KEY);
-        const bool axp_irq = !(exio & (1u << BOARD_EXIO_AXP_IRQ));
+        const bool axp_irq = sample_ok && !(exio & (1u << BOARD_EXIO_AXP_IRQ));
         const bool boot_down = gpio_get_level(BOARD_BOOT_GPIO) == 0;
 
         // The press that switched the puck on is still held when we get here. It must not
         // start a timer (short) or cancel a restored one (long): ignore it until released.
-        if (!pwr_armed) {
+        if (sample_ok && !pwr_armed) {
             if (pwr_down) last_pwr_seen_ms = now;
             else pwr_armed = true;
             pwr_down = false;
         }
 
-        switch (kt_button_update(&pwr, pwr_down, now)) {
+        switch (sample_ok ? kt_button_update(&pwr, pwr_down, now) : KT_BTN_NONE) {
         case KT_BTN_SHORT:
             pmic_short_pending_ms = -1;
-            emit(BOARD_EV_PWR_SHORT);
+            emit_at(BOARD_EV_PWR_SHORT, pwr.raw_change_ms * 1000);
             break;
         case KT_BTN_LONG: emit(BOARD_EV_PWR_LONG); break;
         default: break;
@@ -94,7 +93,7 @@ static void input_task(void *arg)
             pmic_short_pending_ms = -1;
         }
         switch (kt_button_update(&boot, boot_down, now)) {
-        case KT_BTN_SHORT: emit(BOARD_EV_BOOT_SHORT); break;
+        case KT_BTN_SHORT: emit_at(BOARD_EV_BOOT_SHORT, boot.raw_change_ms * 1000); break;
         case KT_BTN_LONG: emit(BOARD_EV_BOOT_LONG); break;
         default: break;
         }
@@ -114,9 +113,8 @@ static void input_task(void *arg)
             }
         }
         if (pmic_short_pending_ms >= 0 && now - pmic_short_pending_ms >= 150) {
+            emit_at(BOARD_EV_PWR_SHORT, pmic_short_pending_ms * 1000);
             pmic_short_pending_ms = -1;
-            ESP_LOGI(TAG, "PWR tap seen only by PMIC; synthesizing short press");
-            emit(BOARD_EV_PWR_SHORT);
         }
 
         portENTER_CRITICAL(&s_raw_mux);
@@ -143,13 +141,16 @@ esp_err_t board_input_start(uint32_t poll_ms)
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,  // external 10k too
     };
-    gpio_config(&boot);
+    esp_err_t err = gpio_config(&boot);
+    if (err != ESP_OK) return err;
     s_queue = xQueueCreate(16, sizeof(board_event_t));
     if (!s_queue) return ESP_ERR_NO_MEM;
     // Drain anything the PMIC latched before we started (e.g. the power-on key press).
     board_pmic_take_irqs();
-    return xTaskCreatePinnedToCore(input_task, "input", 4096, NULL, 5, NULL, 0) == pdPASS ? ESP_OK
-                                                                                         : ESP_ERR_NO_MEM;
+    if (xTaskCreatePinnedToCore(input_task, "input", 4096, NULL, 5, NULL, 0) == pdPASS) return ESP_OK;
+    vQueueDelete(s_queue);
+    s_queue = NULL;
+    return ESP_ERR_NO_MEM;
 }
 
 void board_input_set_poll_ms(uint32_t poll_ms)
