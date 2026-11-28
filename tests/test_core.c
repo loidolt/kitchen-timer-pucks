@@ -248,6 +248,7 @@ static void test_unattended_alarm_gives_up(void)
     CHECK(r & KT_R_ALARM_STOP);
     CHECK(r & KT_R_PERSIST);
     CHECK_EQ(t.last_s, 60);  // "repeat last" survives
+    CHECK_EQ(t.missed_ms, T0 + S(60));  // and the puck remembers when it rang
     // The give-up point is where the escalation schedule goes silent.
     CHECK_EQ(kt_alarm_level(KT_ALARM_GIVE_UP_MS), KT_ALARM_SILENT);
     CHECK(kt_alarm_level(KT_ALARM_GIVE_UP_MS - 1) != KT_ALARM_SILENT);
@@ -264,6 +265,53 @@ static void test_unattended_alarm_gives_up(void)
     r = ev(&back, KT_EV_TICK, 0, T0 + S(86400));
     CHECK_EQ(back.state, KT_STATE_IDLE);
     CHECK(r & KT_R_ALARM_STOP);
+    CHECK_EQ(back.missed_ms, T0 + S(60));
+}
+
+static void test_missed_alarm_mark(void)
+{
+    kt_timer_t t, back;
+    kt_saved_t s;
+    kt_timer_init(&t, 0, T0);
+    CHECK_EQ(t.missed_ms, 0);
+    CHECK(ev(&t, KT_EV_BUTTON_LONG, 0, T0) & KT_R_IGNORED);  // nothing to clear
+
+    ev(&t, KT_EV_START, 60, T0);
+    ev(&t, KT_EV_TICK, 0, T0 + S(60));
+    ev(&t, KT_EV_TICK, 0, T0 + S(60) + KT_ALARM_GIVE_UP_MS);
+    CHECK_EQ(t.missed_ms, T0 + S(60));
+
+    // Survives power-off, follows a clock correction, is dropped if the clock was lost.
+    kt_timer_save(&t, T0 + S(4000), &s);
+    CHECK(kt_timer_restore(&back, &s, T0 + S(5000), true));
+    CHECK_EQ(back.state, KT_STATE_IDLE);
+    CHECK_EQ(back.missed_ms, T0 + S(60));
+    kt_timer_time_jump(&back, S(30));
+    CHECK_EQ(back.missed_ms, T0 + S(90));
+    CHECK(kt_timer_restore(&back, &s, T0 + S(5000), false));
+    CHECK_EQ(back.missed_ms, 0);
+
+    // Setting a time keeps it; a long press clears it; so does the next start.
+    ev(&t, KT_EV_EDIT, 0, T0 + S(5000));
+    ev(&t, KT_EV_CANCEL, 0, T0 + S(5001));
+    CHECK_EQ(t.missed_ms, T0 + S(60));
+    unsigned r = ev(&t, KT_EV_BUTTON_LONG, 0, T0 + S(5002));
+    CHECK_EQ(t.missed_ms, 0);
+    CHECK(r & KT_R_PERSIST);
+
+    ev(&t, KT_EV_START, 60, T0 + S(6000));
+    ev(&t, KT_EV_TICK, 0, T0 + S(6060) + KT_ALARM_GIVE_UP_MS);  // alarming
+    ev(&t, KT_EV_TICK, 0, T0 + S(6060) + KT_ALARM_GIVE_UP_MS);  // gave up
+    CHECK_EQ(t.missed_ms, T0 + S(6060));
+    ev(&t, KT_EV_START, 60, T0 + S(20000));
+    CHECK_EQ(t.missed_ms, 0);
+
+    // An alarm that was answered leaves no mark.
+    ev(&t, KT_EV_TICK, 0, T0 + S(20060));
+    ev(&t, KT_EV_DISMISS, 0, T0 + S(20070));
+    ev(&t, KT_EV_TICK, 0, T0 + S(20070) + KT_DISMISSED_TIMEOUT_MS);
+    CHECK_EQ(t.state, KT_STATE_IDLE);
+    CHECK_EQ(t.missed_ms, 0);
 }
 
 // ---- Time math --------------------------------------------------------------------
@@ -484,11 +532,13 @@ static void test_format_duration(void)
     kt_format_duration(3599, buf, sizeof buf);
     CHECK_STR(buf, "59:59");
     kt_format_duration(3600, buf, sizeof buf);
+    CHECK_STR(buf, "1h00");  // never "1:00", which is one minute
+    kt_format_duration(60, buf, sizeof buf);
     CHECK_STR(buf, "1:00");
     kt_format_duration(5401, buf, sizeof buf);  // 1:30:01 -> rounds up
-    CHECK_STR(buf, "1:31");
+    CHECK_STR(buf, "1h31");
     kt_format_duration(KT_MAX_DURATION_S, buf, sizeof buf);
-    CHECK_STR(buf, "24:00");
+    CHECK_STR(buf, "24h00");
     CHECK(kt_duration_shows_hours(3600));
     CHECK(!kt_duration_shows_hours(3599));
 }
@@ -629,6 +679,7 @@ int main(void)
     RUN(test_long_press_cancels);
     RUN(test_invalid_events_are_flagged);
     RUN(test_unattended_alarm_gives_up);
+    RUN(test_missed_alarm_mark);
     RUN(test_display_rounds_up);
     RUN(test_progress);
     RUN(test_time_jump_keeps_remaining);

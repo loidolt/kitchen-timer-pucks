@@ -37,7 +37,7 @@ typedef enum {
 typedef enum {
     KT_EV_TICK = 0,       // periodic; drives RUNNING -> ALARMING, timeouts, alarm give-up
     KT_EV_BUTTON,         // primary button short press (context action)
-    KT_EV_BUTTON_LONG,    // primary button long press (cancel / dismiss)
+    KT_EV_BUTTON_LONG,    // primary button long press (cancel / dismiss; IDLE: clear "rang at")
     KT_EV_EDIT,           // open the setter (from IDLE/DISMISSED); arg ignored
     KT_EV_SET_DURATION,   // SETTING: set duration to arg seconds (dial, preset chip)
     KT_EV_ADJUST,         // SETTING: add arg seconds (may be negative)
@@ -74,6 +74,8 @@ typedef struct {
     int64_t alarm_start_ms;  // ALARMING/DISMISSED: when zero was reached
     int64_t state_since_ms;  // when the current state (or last edit) began
     int32_t last_s;          // last started duration, for "repeat last"
+    int64_t missed_ms;       // when an alarm that nobody answered began; 0 = none. Cleared by
+                             // the next start, or by a long press / cancel while idle
 } kt_timer_t;
 
 void kt_timer_init(kt_timer_t *t, int32_t last_s, int64_t now_ms);
@@ -109,7 +111,7 @@ const char *kt_state_name(kt_state_t s);
 
 // ---- Persistence ------------------------------------------------------------------
 
-#define KT_SAVED_VERSION 1
+#define KT_SAVED_VERSION 2
 
 // Plain-old-data snapshot for NVS. Fixed layout; version + checksum guard it.
 typedef struct {
@@ -123,6 +125,8 @@ typedef struct {
     int64_t alarm_start_ms;
     int64_t saved_at_ms;
     int32_t remaining_at_save_ms;  // fallback if the clock is lost
+    int32_t reserved2;
+    int64_t missed_ms;
     uint32_t checksum;
 } kt_saved_t;
 

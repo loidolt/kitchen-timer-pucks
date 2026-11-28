@@ -10,11 +10,12 @@
 extern "C" {
 #endif
 
-// True when a duration is shown as H:MM instead of M:SS.
+// True when a duration is shown in hours and minutes ("1h10") instead of M:SS.
 static inline bool kt_duration_shows_hours(int32_t secs) { return secs >= 3600; }
 
-// Under an hour: "M:SS" ("4:05", "59:59"). An hour or more: "H:MM", minutes rounded up
-// so the display never shows less than what is left ("1:31" for 1 h 30 min 1 s).
+// Under an hour: "M:SS" ("4:05", "59:59"). An hour or more: "HhMM", minutes rounded up
+// so the display never shows less than what is left ("1h31" for 1 h 30 min 1 s). The "h"
+// keeps one hour ("1h00") and one minute ("1:00") apart.
 // Returns the number of characters written (snprintf semantics).
 int kt_format_duration(int32_t secs, char *buf, size_t n);
 

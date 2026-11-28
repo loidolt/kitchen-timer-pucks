@@ -11,27 +11,72 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 | Screen | When | Touch | PWR |
 |--------|------|-------|-----|
 | Ready | idle, setting, just dismissed | swipe the digits up/down (up = more), chips 1/3/5/10/15/30 set the time, START runs it | start the time shown (also during the 5 s "DONE" after a dismiss) |
-| Running, locked | timer running, 4 s after start / 8 s after last touch | everything ignored except a swipe up from the bottom edge | pause |
+| Running, locked | timer running: at once after any start, and 8 s after the last touch | everything ignored except a swipe up from the bottom edge. Any touch lights the "swipe up to unlock" hint for 1.5 s | pause |
 | Running, unlocked | after the unlock swipe | PAUSE, +1 MIN, +5 MIN | pause |
 | Paused | paused | RESUME; HOLD TO CANCEL (long press) | resume |
-| Alarm | done | +1 MIN, +5 MIN, DISMISS (bottom third) | dismiss |
+| Alarm | done | +1 MIN, +5 MIN, DISMISS (bottom third). Touch is ignored for the first 0.4 s | dismiss |
 | Dock face | idle on the dock for 10 s | any touch wakes | wakes only |
 | Off | idle 2 min off the dock, 5 min on it; paused 10 min | may wake (not guaranteed: the CPU sleeps) | wakes only |
 
 | Settings | BOOT long press on the ready screen | tap a row to toggle / cycle; DONE | closes |
 
-PWR long press (1.5 s) cancels a run or dismisses an alarm. BOOT short: +1 min while
-running/paused/alarming, otherwise starts the ready time.
+PWR long press (1.5 s) cancels a run or dismisses an alarm; on the ready screen it clears
+"rang at". BOOT short: +1 min while running/paused/alarming, otherwise starts the ready time.
+
+### Ready screen layout (368 x 448 px, 12.7 px per mm)
+
+| Element | y | Size | Notes |
+|---------|---|------|-------|
+| Header: puck number, status line | 10 | 50 px band | "swipe to set", "DONE", "LOW BATTERY", "rang at 5:40" |
+| Value above (smaller) | 54 | 56 px digits | empty at the minimum |
+| The time | 104 | 168 px digits (150 px from 10 h) | |
+| Value below (larger) | 238 | 56 px digits | empty at the maximum |
+| Chips | 292 | 6 x 51 x 58 px (4.0 x 4.6 mm), 6 px apart | set the time, never start it |
+| START | 360 | 336 x 78 px (26.5 x 6.1 mm) | |
+
+START and the chips fire only if the finger lifts on them: a swipe that slides off does
+nothing (so the unlock swipe, done on the wrong screen, cannot start a timer).
+
+### How times are written
+
+Under an hour `M:SS` ("9:15", "59:59"). An hour or more `HhMM` ("1h00", "12h30"), minutes
+rounded up. The "h" is what keeps one hour ("1h00") and one minute ("1:00") apart. The
+digits are equal-width (`tools/font_tabular.py`), so the time does not shift sideways as
+it counts. The alarm counts up with a minus sign ("−2:15" = done 2 min 15 s ago), to at
+most −59:59.
+
+### Sounds besides the alarm
+
+| When | Sound |
+|------|-------|
+| Start, resume, snooze | two quick notes up (G C) |
+| Pause | the same two notes down (C G) |
+| Cancel a run or a pause | one low note (C) |
+| Paused, every 60 s while the screen is on (10 min) | the same soft note twice (E E) |
+| Each drum step, the unlock swipe | a faint click |
+
+A press on PWR changes state without anyone looking at the screen, and there are no
+haptics: the cue is the only feedback. The reminder exists because a timer paused by
+accident (a grip on the side button) would otherwise sit silent and never ring. Cues
+follow the ALARM VOLUME setting. Dismissing an alarm makes no sound: the silence is the
+feedback.
+
+### An alarm nobody answered
+
+After an hour the alarm gives up and the timer goes idle. The ready screen header and the
+dock face then say "rang at 5:40" (in place of the hint / the battery level) until the
+next start or a PWR long press. It is saved with the timer state, so it survives the puck
+switching itself off. Needs a valid clock.
 
 ## Settings (saved on the puck; override the provisioned defaults)
 
 | Row | Values | Notes |
 |-----|--------|-------|
-| 24-HOUR CLOCK | ON / OFF | "ready 18:42" vs "ready 6:42" |
+| 24-HOUR CLOCK | ON / OFF | "ready at 18:42" vs "ready at 6:42" |
 | ALARM VOLUME | SOFT / NORMAL / LOUD | 60 / 85 / 100 % of the escalation schedule (linear amplitude, same on the device and in the simulator). Plays a preview |
 | FLIP TO PAUSE | ON / OFF | face down for 0.7 s: pauses a run, dismisses an alarm |
-| AUTO-ROTATE | ON / OFF | flips the screen when held upside down (verify on hardware) |
-| OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
+| ROTATE SCREEN | ON / OFF | flips the screen when held upside down (verify on hardware) |
+| HEAR OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
 
 Settings close after 30 s without a touch, or on any button.
 
@@ -60,7 +105,7 @@ plays the pattern at gentle, urgent and full volume).
 When a puck's alarm goes off it broadcasts over ESP-NOW (channel 1), repeating every 5 s
 until dismissed (or until it gives up after 1 h). Pucks **on the dock** listen (the radio costs ~100 mA, free on the dock).
 They play the ringing puck's own chime at low volume every 8 s for up to 3 min, and show
-a "PUCK 3 IS DONE" pill in its colour. If the stop message is lost, they give up after 15 s
+a "PUCK 3 IS DONE" pill in its colour in place of the header (never over the time). If the stop message is lost, they give up after 15 s
 of silence. A puck whose screen was dark or on the dock face lights up at 60 % for the
 banner but stays "asleep": the first touch or PWR press only wakes it. Never needed for
 the timers to work.
@@ -75,10 +120,32 @@ the timers to work.
 | Idle off the dock | 100 %, 35 % after 30 s, off after 2 min, whole puck off after 45 min |
 | Idle on the dock | 100 %, dock face at 12 % after 10 s, off after 5 min |
 | Settings open | 100 % until they close (30 s untouched) |
-| Battery nearly empty (under 3350 mV for 5 s, idle or paused, off the dock) | header says BATTERY EMPTY for 3 s, then the puck switches off |
+| Battery nearly empty (under 3350 mV for 5 s, idle or paused, off the dock) | header says EMPTY: PUT ON DOCK for 3 s, then the puck switches off |
+| Battery under 15 %, off the dock | header says LOW BATTERY (ready and running) |
 
 Burn-in: the whole screen drifts by up to 2 px each minute (6 px on the dock face), never
-during the alarm or while someone is using it.
+during the alarm or while someone is using it. The widest time ("−58:59") leaves about
+13 px to each edge.
+
+The tide (the tinted fill that sinks as time runs out) stays below the 50 px header.
+
+The dock face shows the puck number in the puck's colour at 60 %, on a 12 % screen.
+
+### Colours
+
+Text: `FFFFFF` the time and button labels, `B0B0B0` secondary (status line, paused time,
+quiet buttons), `8A8A8A` hints and small print, `6A6A6A` the drum's neighbouring values.
+Surfaces: `1E1E1E` filled, `4A4A4A` outline. The puck's colour is the only colour, plus
+`FF6B6B` for battery warnings.
+
+## UX review (2026-11-27)
+
+A simulator audit (Claude artifact "Puck UI audit",
+https://claude.ai/artifact/1d2JAXUG3cLdz7t5Frnu8m) led to: hours as "1h10", equal-width
+digits, the larger START and chips, locking at once after a touch start, sound cues and
+the paused reminder, the banner in the header, the tide below the header, slide-off
+cancelling a button, the lit unlock hint, the 0.4 s alarm touch guard, "rang at", the
+coloured dock face, and the wording of the status line and settings.
 
 ## Differences from the mockup
 
@@ -89,6 +156,7 @@ during the alarm or while someone is using it.
 - Chips set the time; START or PWR then runs it. One extra tap, but a floury fingertip on
   the wrong chip can't start a timer.
 - New screen: "Running, unlocked" (PAUSE, +1 MIN, +5 MIN).
+- Hours are written "1h10", not "1:10".
 - The alarm blinks between the full colour and a darker shade twice a second, not on/off.
 - A faint click sounds for each drum detent.
 - The drum accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to

@@ -19,6 +19,7 @@ static app_view_t s_view;
 static int64_t s_last_save_ms;
 static int64_t s_last_interaction_ms;
 static int64_t s_next_chime_ms;
+static int64_t s_next_pause_remind_ms;
 static int s_brightness = -1;
 static bool s_display_on = true;
 static bool s_power_off_sent;
@@ -80,6 +81,38 @@ static void play_pattern(const kt_chime_t *c, int volume, int repeats)
 static void play_chime(int volume, int repeats)
 {
     play_pattern(kt_chime(hal_puck_config()->chime), volume, repeats);
+}
+
+// ---- Cues ---------------------------------------------------------------------------
+// There are no haptics, and a press on PWR changes state without anyone looking: every
+// change someone causes makes a short sound. Rising = going, falling = stopped. Without
+// them a timer paused by a grip on the side button would sit there silently and never ring.
+
+static void play_cue(const hal_note_t *notes, size_t n)
+{
+    hal_audio_play(notes, n, scaled(35));
+}
+
+static void cue_for(kt_state_t before, kt_state_t after)
+{
+    static const hal_note_t go[] = {{1568, 70}, {2093, 130}};    // G6 C7
+    static const hal_note_t hold[] = {{2093, 70}, {1568, 130}};  // C7 G6
+    static const hal_note_t off[] = {{1047, 160}};               // C6
+    if (before == after) return;
+    if (after == KT_STATE_RUNNING) play_cue(go, 2);  // start, resume, snooze
+    else if (after == KT_STATE_PAUSED) play_cue(hold, 2);
+    else if (after == KT_STATE_IDLE && (before == KT_STATE_RUNNING || before == KT_STATE_PAUSED)) play_cue(off, 1);
+}
+
+// Paused and forgotten is the one way a timer never rings: say so once a minute, softly,
+// for as long as the screen stays on.
+static void run_paused_reminder(int64_t now)
+{
+    static const hal_note_t remind[] = {{1319, 110}, {1319, 200}};  // E6 E6
+    if (s_timer.state != KT_STATE_PAUSED || !s_display_on) return;
+    if (now < s_next_pause_remind_ms) return;
+    hal_audio_play(remind, 2, scaled(25));
+    s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
 }
 
 // Another puck's alarm: its own chime, softly, every few seconds, for a few minutes.
@@ -152,7 +185,10 @@ static void apply_result(unsigned r, int64_t now)
 
 static void handle(kt_event_type_t type, int32_t arg, int64_t now)
 {
+    const kt_state_t before = s_timer.state;
     apply_result(kt_timer_event(&s_timer, type, arg, now), now);
+    if (s_timer.state == KT_STATE_PAUSED && before != KT_STATE_PAUSED) s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
+    if (type != KT_EV_TICK) cue_for(before, s_timer.state);  // only what a person did
 }
 
 static bool is_ready_state(kt_state_t s)
@@ -234,6 +270,8 @@ static void build_view(int64_t now)
     s_view.settings_open = s_settings_open;
     s_view.settings = s_set;
     s_view.time_valid = hal_time_valid();
+    s_view.missed_valid = s_timer.missed_ms != 0 && is_ready_state(s_timer.state) && hal_time_valid();
+    if (s_view.missed_valid) hal_local_hm(s_timer.missed_ms, &s_view.missed_hour, &s_view.missed_min);
     s_view.peer_id = active_peer();
     s_view.peer_accent = 0x888888;
     if (s_view.peer_id) {
@@ -328,6 +366,7 @@ static void handle_input(const hal_input_t *in, int64_t now)
         kt_timer_time_jump(&s_timer, d);
         s_last_interaction_ms += d;
         s_next_chime_ms += d;
+        s_next_pause_remind_ms += d;
         s_next_announce_ms += d;
         for (int id = 1; id <= 4; id++) {
             s_peer[id].first_ms += d;
@@ -368,6 +407,7 @@ static void tick_cb(lv_timer_t *t)
 
     if (s_timer.state == KT_STATE_RUNNING && now - s_last_save_ms >= RUNNING_SAVE_EVERY_MS) save(now);
     run_alarm_sound(now);
+    run_paused_reminder(now);
     run_peer_sound(now);
     if (s_timer.state == KT_STATE_ALARMING && now >= s_next_announce_ms) {
         hal_peer_announce(true);  // repeated so pucks that dock later still hear it
@@ -481,7 +521,7 @@ void app_settings_cycle(app_setting_t which)
 
 const char *app_setting_label(app_setting_t which)
 {
-    static const char *k[APP_SET_COUNT] = {"24-HOUR CLOCK", "ALARM VOLUME", "FLIP TO PAUSE", "AUTO-ROTATE", "OTHER PUCKS"};
+    static const char *k[APP_SET_COUNT] = {"24-HOUR CLOCK", "ALARM VOLUME", "FLIP TO PAUSE", "ROTATE SCREEN", "HEAR OTHER PUCKS"};
     return which < APP_SET_COUNT ? k[which] : "";
 }
 
@@ -509,6 +549,7 @@ void app_init(void)
         kt_timer_init(&s_timer, 0, now);
     }
     if (s_timer.state == KT_STATE_ALARMING) s_next_chime_ms = s_next_announce_ms = now;
+    s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
     s_last_save_ms = now;
     s_settings_open = false;
     s_critical = false;

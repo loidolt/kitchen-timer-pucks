@@ -1,8 +1,8 @@
 // Direction B, "Big Type" (chosen 2026-11-27; mockups: docs/ui.md).
 //
 // Condensed digits fill the width. While running, a tinted tide sinks with the time
-// left. The alarm turns the whole screen the puck's colour. Touch locks while running;
-// swipe up from the bottom edge to unlock. One screen object tree; ui_update() switches
+// left. The alarm turns the whole screen the puck's colour. Touch locks as soon as a timer
+// runs; swipe up from the bottom edge to unlock. One screen object tree; ui_update() switches
 // what is visible by mode.
 
 #include <stdio.h>
@@ -26,16 +26,18 @@ LV_FONT_DECLARE(kt_text_22);
 #define DRUM_STEP_PX 36        // finger travel per dial detent
 #define UNLOCK_SWIPE_PX 70     // swipe-up distance that unlocks
 #define UNLOCK_ZONE_Y 330      // the swipe must start below this line
-#define UNLOCK_GRACE_MS 4000   // after starting, touch stays live this long
 #define UNLOCK_HOLD_MS 8000    // after unlocking or touching, stays live this long
+#define HINT_LIT_MS 1500       // a touch on the locked screen lights the unlock hint
+#define ALARM_GUARD_MS 400     // the alarm ignores touch at first: a finger may be on its way
+#define HEADER_H 50            // puck number and status line; the tide stays below it
 
-#define C_TEXT 0xFFFFFF
-#define C_DIM 0xB0B0B0
-#define C_GHOST 0x6A6A6A
-#define C_HINT 0xC4C4C4
-#define C_CHIP 0x1E1E1E
-#define C_OUTLINE 0x4A4A4A
-#define C_DOCK 0x5E5E5E
+// Four text levels and two surfaces. Each means one thing.
+#define C_TEXT 0xFFFFFF     // the time, button labels
+#define C_DIM 0xB0B0B0      // secondary: status line, paused time, quiet buttons
+#define C_HINT 0x8A8A8A     // hints and small print
+#define C_GHOST 0x6A6A6A    // the drum's neighbouring values
+#define C_CHIP 0x1E1E1E     // filled surface
+#define C_OUTLINE 0x4A4A4A  // outlined surface
 #define C_WARN 0xFF6B6B
 
 typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS } mode_t;
@@ -62,6 +64,8 @@ static char s_cache[6 + APP_SET_COUNT][48];
 #define NO_COLOR 0xFFFFFFFFu
 static uint32_t s_hdr_color, s_banner_color;
 static int s_blink;
+static int s_digits_small, s_alarm_tight, s_hint_lit;  // -1 = not applied yet
+static uint32_t s_alarm_since, s_hint_until;
 static bool s_wake_only;  // ready screen lit only for another puck's banner: touch just wakes
 
 // ---- small helpers ----------------------------------------------------------------
@@ -200,7 +204,9 @@ static void chip_cb(lv_event_t *e)
 static void start_cb(lv_event_t *e)
 {
     (void)e;
-    s_live_until = lv_tick_get() + UNLOCK_GRACE_MS;
+    // Locked at once, as after a start with PWR: nothing tappable may sit under the finger
+    // that just pressed START (a tap that registers twice would add time).
+    s_live_until = lv_tick_get();
     app_start_ready();
 }
 
@@ -218,8 +224,14 @@ static void cancel_cb(lv_event_t *e)
     app_send(KT_EV_CANCEL, 0);
 }
 
+static bool alarm_guarded(void)
+{
+    return s_mode == M_ALARM && lv_tick_get() - s_alarm_since < ALARM_GUARD_MS;
+}
+
 static void pair_cb(lv_event_t *e)
 {
+    if (alarm_guarded()) return;
     keep_live();
     app_send(KT_EV_ADD_TIME, (int32_t)(intptr_t)lv_event_get_user_data(e));
 }
@@ -227,6 +239,7 @@ static void pair_cb(lv_event_t *e)
 static void dismiss_cb(lv_event_t *e)
 {
     (void)e;
+    if (alarm_guarded()) return;
     app_send(KT_EV_DISMISS, 0);
 }
 
@@ -253,6 +266,7 @@ static void shield_cb(lv_event_t *e)
         return;
     }
     if (code == LV_EVENT_PRESSED) {
+        s_hint_until = lv_tick_get() + HINT_LIT_MS;  // "I felt that: this is how"
         s_shield_y0 = p.y;
         s_shield_tracking = p.y >= UNLOCK_ZONE_Y;
     } else if (code == LV_EVENT_PRESSING && s_shield_tracking && s_shield_y0 - p.y >= UNLOCK_SWIPE_PX) {
@@ -298,35 +312,37 @@ static void build(const app_view_t *v)
     s_ghost_lo = label(s_root, &kt_digits_56, C_GHOST);
 
     s_drum = box(s_root);  // invisible drag zone over the ready-screen digits
-    lv_obj_set_pos(s_drum, 0, 50);
-    lv_obj_set_size(s_drum, W, 280);
+    lv_obj_set_pos(s_drum, 0, HEADER_H);
+    lv_obj_set_size(s_drum, W, 236);
     lv_obj_set_clickable(s_drum, true);
     lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESSING, NULL);
 
     s_chips = box(s_root);
-    lv_obj_set_pos(s_chips, 16, 340);
-    lv_obj_set_size(s_chips, W - 32, 46);
+    lv_obj_set_pos(s_chips, 16, 292);
+    lv_obj_set_size(s_chips, W - 32, 58);
     lv_obj_set_flex_flow(s_chips, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(s_chips, 6, 0);
     static const char *names[6] = {"1", "3", "5", "10", "15", "30"};
     for (int i = 0; i < 6; i++) {
         lv_obj_t *l;
-        lv_obj_t *b = button(s_chips, 0, 0, 51, 46, &kt_text_34, &l);
+        lv_obj_t *b = button(s_chips, 0, 0, 51, 58, &kt_text_34, &l);
         lv_obj_set_style_radius(b, 12, 0);
+        lv_obj_set_press_lock(b, false);  // a swipe that slides off does not fire it
         style_filled(b, l, C_CHIP, C_TEXT);
         lv_label_set_text(l, names[i]);
         lv_obj_add_event_cb(b, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k_presets[i]);
     }
 
     lv_obj_t *sl;
-    s_start = button(s_root, 16, 394, W - 32, 46, &kt_text_34, &sl);
-    lv_obj_set_style_radius(s_start, 14, 0);
+    s_start = button(s_root, 16, 360, W - 32, 78, &kt_text_34, &sl);
+    lv_obj_set_style_radius(s_start, 18, 0);
+    lv_obj_set_press_lock(s_start, false);
     style_filled(s_start, sl, s_accent, 0x000000);
     lv_label_set_text(sl, "START");
     lv_obj_add_event_cb(s_start, start_cb, LV_EVENT_CLICKED, NULL);
 
-    s_unlock_hint = label(s_root, &kt_text_22, C_HINT);
+    s_unlock_hint = label(s_root, &kt_text_22, C_DIM);
     lv_label_set_text(s_unlock_hint, "swipe up to unlock");
     lv_obj_align(s_unlock_hint, LV_ALIGN_TOP_MID, 0, 380);
     s_unlock_bar = box(s_root);
@@ -334,7 +350,6 @@ static void build(const app_view_t *v)
     lv_obj_set_pos(s_unlock_bar, (W - 64) / 2, 416);
     lv_obj_set_style_radius(s_unlock_bar, 3, 0);
     lv_obj_set_style_bg_opa(s_unlock_bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s_unlock_bar, lv_color_hex(0x8A8A8A), 0);
 
     s_primary = button(s_root, 16, 284, W - 32, 76, &kt_text_34, &s_primary_lbl);
     lv_obj_add_event_cb(s_primary, primary_cb, LV_EVENT_CLICKED, NULL);
@@ -359,14 +374,16 @@ static void build(const app_view_t *v)
     lv_label_set_text(s_dismiss_lbl, "DISMISS");
     lv_obj_add_event_cb(s_dismiss, dismiss_cb, LV_EVENT_CLICKED, NULL);
 
-    s_dock_num = label(s_root, &kt_digits_168, C_DOCK);
+    // The dock face carries the puck's colour too, dimmed: four in a row read as a set.
+    s_dock_num = label(s_root, &kt_digits_168, C_TEXT);
+    lv_obj_set_style_text_color(s_dock_num, lv_color_mix(lv_color_hex(s_accent), lv_color_black(), 153), 0);
     lv_label_set_text_fmt(s_dock_num, "%d", v->puck->id);
     lv_obj_align(s_dock_num, LV_ALIGN_TOP_MID, 0, 110);
-    s_dock_batt = label(s_root, &kt_text_26, 0x8A8A8A);
+    s_dock_batt = label(s_root, &kt_text_26, C_HINT);
     lv_obj_align(s_dock_batt, LV_ALIGN_TOP_MID, 0, 330);
 
     // Settings: one big row per setting; tap to toggle or cycle.
-    s_set_info = label(s_root, &kt_text_22, 0x8A8A8A);
+    s_set_info = label(s_root, &kt_text_22, C_HINT);
     lv_obj_align(s_set_info, LV_ALIGN_TOP_LEFT, 22, 56);
     for (int i = 0; i < APP_SET_COUNT; i++) {
         lv_obj_t *l;
@@ -386,9 +403,10 @@ static void build(const app_view_t *v)
     lv_label_set_text(dl, "DONE");
     lv_obj_add_event_cb(s_set_done, settings_done_cb, LV_EVENT_CLICKED, NULL);
 
-    // Another puck's alarm: a pill in that puck's colour.
+    // Another puck's alarm: a pill in that puck's colour, in place of the header, so it
+    // never covers this puck's time.
     s_banner = box(s_root);
-    lv_obj_set_pos(s_banner, 16, 52);
+    lv_obj_set_pos(s_banner, 16, 4);
     lv_obj_set_size(s_banner, W - 32, 44);
     lv_obj_set_style_radius(s_banner, 22, 0);
     lv_obj_set_style_bg_opa(s_banner, LV_OPA_COVER, 0);
@@ -446,12 +464,15 @@ static void enter_mode(mode_t m)
     show(s_dock_batt, dock);
     show(s_shield, m == M_RUN_LOCKED || dock || off);
 
-    lv_obj_set_style_text_font(s_digits, alarm ? &kt_digits_150 : &kt_digits_168, 0);
-    lv_obj_set_style_text_letter_space(s_digits, alarm ? -3 : -2, 0);
-    lv_obj_set_style_text_color(s_digits, alarm ? lv_color_black() : lv_color_hex(m == M_PAUSED ? 0x9E9E9E : C_TEXT), 0);
-    lv_obj_align(s_digits, LV_ALIGN_TOP_MID, 0, alarm ? 56 : m == M_PAUSED ? 70 : ready ? 112 : 96);
-    lv_obj_align(s_ghost_hi, LV_ALIGN_TOP_MID, 0, 50);
-    lv_obj_align(s_ghost_lo, LV_ALIGN_TOP_MID, 0, 274);
+    lv_obj_set_style_text_color(s_digits, alarm ? lv_color_black() : lv_color_hex(m == M_PAUSED ? C_DIM : C_TEXT), 0);
+    lv_obj_align(s_ghost_hi, LV_ALIGN_TOP_MID, 0, 54);
+    lv_obj_align(s_ghost_lo, LV_ALIGN_TOP_MID, 0, 238);
+    s_digits_small = s_alarm_tight = s_hint_lit = -1;  // fonts and spacing are applied with the first text
+    if (alarm) s_alarm_since = lv_tick_get();
+
+    // "DONE" on the alarm is the one status word that has to carry: bold, a size up.
+    lv_obj_set_style_text_font(s_hdr, alarm ? &kt_text_34 : &kt_text_26, 0);
+    lv_obj_align(s_hdr, LV_ALIGN_TOP_RIGHT, -22, alarm ? 10 : 18);
 
     if (run || m == M_PAUSED) {
         lv_obj_set_style_bg_color(s_tide, m == M_PAUSED ? lv_color_white() : lv_color_hex(s_accent), 0);
@@ -465,7 +486,7 @@ static void enter_mode(mode_t m)
         lv_obj_set_pos(s_primary, 16, 284);
         lv_obj_set_height(s_primary, 76);
         lv_label_set_text(s_primary_lbl, "RESUME");
-        style_outline(s_secondary, s_secondary_lbl, C_OUTLINE, 0xD0D0D0);
+        style_outline(s_secondary, s_secondary_lbl, C_OUTLINE, C_DIM);
     } else if (m == M_RUN_LIVE) {
         style_filled(s_primary, s_primary_lbl, s_accent, 0x000000);
         lv_obj_set_pos(s_primary, 16, 284);
@@ -488,6 +509,27 @@ static void enter_mode(mode_t m)
     for (size_t i = 0; i < CACHE_SLOTS; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
     s_hdr_color = s_banner_color = NO_COLOR;
     s_blink = -1;
+}
+
+// The time, in the size that fits. Hours of two digits ("12h30") and the alarm's count
+// need the smaller face; from ten minutes over, the alarm also closes up its spacing.
+// Styles are written only when the choice changes.
+static void set_time(mode_t m, const char *text)
+{
+    const bool alarm = m == M_ALARM;
+    const int small = alarm || (strchr(text, 'h') != NULL && strlen(text) >= 5);
+    const int tight = alarm && strlen(text) >= strlen(MINUS) + 5;  // "-10:00" and longer
+    if (small != s_digits_small) {
+        s_digits_small = small;
+        lv_obj_set_style_text_font(s_digits, small ? &kt_digits_150 : &kt_digits_168, 0);
+        const int32_t y = alarm ? 56 : (m == M_PAUSED ? 70 : m == M_READY ? 104 : 96) + (small ? 12 : 0);
+        lv_obj_align(s_digits, LV_ALIGN_TOP_MID, 0, y);
+    }
+    if (tight != s_alarm_tight) {
+        s_alarm_tight = tight;
+        lv_obj_set_style_text_letter_space(s_digits, tight ? -6 : alarm ? -3 : -2, 0);
+    }
+    set_text(s_digits, 0, text);
 }
 
 // ---- public -----------------------------------------------------------------------
@@ -516,7 +558,7 @@ void ui_update(const app_view_t *v)
     case M_READY: {
         const int32_t val = v->ready_s;
         kt_format_duration(val, buf, sizeof buf);
-        set_text(s_digits, 0, buf);
+        set_time(m, buf);
         const int32_t lo = kt_dial_step(val, -1), hi = kt_dial_step(val, +1);
         // Smaller value above, larger below: swipe up to add time.
         if (lo > 0 && lo < val) kt_format_duration(lo, buf, sizeof buf);
@@ -526,17 +568,22 @@ void ui_update(const app_view_t *v)
         else buf[0] = 0;
         set_text(s_ghost_lo, 2, buf);
         if (v->battery_empty) {
-            snprintf(buf, sizeof buf, "BATTERY EMPTY");
+            snprintf(buf, sizeof buf, "EMPTY: PUT ON DOCK");
             hdr_color(C_WARN);
-        } else if (!v->power.vbus && v->power.battery_pct >= 0 && v->power.battery_pct < 20) {
-            snprintf(buf, sizeof buf, "battery %d%%", v->power.battery_pct);
+        } else if (v->low_battery) {
+            snprintf(buf, sizeof buf, "LOW BATTERY");
             hdr_color(C_WARN);
         } else if (v->state == KT_STATE_DISMISSED) {
             snprintf(buf, sizeof buf, "DONE");
             hdr_color(s_accent);
+        } else if (v->missed_valid) {
+            // An alarm rang out with nobody there. Stays until the next start.
+            kt_format_clock(v->missed_hour, v->missed_min, v->clock_24h, t, sizeof t);
+            snprintf(buf, sizeof buf, "rang at %s", t);
+            hdr_color(s_accent);
         } else {
-            snprintf(buf, sizeof buf, "swipe up / down");
-            hdr_color(0x8A8A8A);
+            snprintf(buf, sizeof buf, "swipe to set");
+            hdr_color(C_HINT);
         }
         set_text(s_hdr, 3, buf);
         break;
@@ -545,9 +592,9 @@ void ui_update(const app_view_t *v)
     case M_RUN_LIVE:
     case M_PAUSED: {
         kt_format_duration(v->display_s, buf, sizeof buf);
-        set_text(s_digits, 0, buf);
+        set_time(m, buf);
         if (m == M_PAUSED && v->battery_empty) {
-            snprintf(buf, sizeof buf, "BATTERY EMPTY");
+            snprintf(buf, sizeof buf, "EMPTY: PUT ON DOCK");
             hdr_color(C_WARN);
         } else if (m == M_PAUSED) {
             snprintf(buf, sizeof buf, "PAUSED");
@@ -557,21 +604,29 @@ void ui_update(const app_view_t *v)
             hdr_color(C_WARN);
         } else if (v->ready_valid) {
             kt_format_clock(v->ready_hour, v->ready_min, v->clock_24h, t, sizeof t);
-            snprintf(buf, sizeof buf, "ready %s", t);
+            snprintf(buf, sizeof buf, "ready at %s", t);
             hdr_color(C_DIM);
         } else {
             buf[0] = 0;
         }
         set_text(s_hdr, 3, buf);
-        const int32_t h = (1000 - v->progress_pm) * H / 1000;
+        const int32_t h = (1000 - v->progress_pm) * (H - HEADER_H) / 1000;
         lv_obj_set_height(s_tide, h);
         lv_obj_set_y(s_tide, H - h);
+        if (m == M_RUN_LOCKED) {
+            const int lit = tick_before(lv_tick_get(), s_hint_until);
+            if (lit != s_hint_lit) {
+                s_hint_lit = lit;
+                lv_obj_set_style_text_color(s_unlock_hint, lv_color_hex(lit ? C_TEXT : C_DIM), 0);
+                lv_obj_set_style_bg_color(s_unlock_bar, lv_color_hex(lit ? s_accent : C_HINT), 0);
+            }
+        }
         break;
     }
     case M_ALARM: {
         const int32_t o = v->overdue_s > 99 * 60 + 59 ? 99 * 60 + 59 : v->overdue_s;
         snprintf(buf, sizeof buf, MINUS "%d:%02d", (int)(o / 60), (int)(o % 60));
-        set_text(s_digits, 0, buf);
+        set_time(m, buf);
         set_text(s_hdr, 3, "DONE");
         hdr_color(0x000000);
         // Gentle blink: full colour and a darker shade, twice a second.
@@ -583,8 +638,14 @@ void ui_update(const app_view_t *v)
         break;
     }
     case M_DOCK: {
-        if (v->power.charge_done) snprintf(buf, sizeof buf, LV_SYMBOL_CHARGE " full");
-        else snprintf(buf, sizeof buf, LV_SYMBOL_CHARGE " %d %%", v->power.battery_pct);
+        if (v->missed_valid) {
+            kt_format_clock(v->missed_hour, v->missed_min, v->clock_24h, t, sizeof t);
+            snprintf(buf, sizeof buf, "rang at %s", t);
+        } else if (v->power.charge_done) {
+            snprintf(buf, sizeof buf, LV_SYMBOL_CHARGE " full");
+        } else {
+            snprintf(buf, sizeof buf, LV_SYMBOL_CHARGE " %d %%", v->power.battery_pct);
+        }
         set_text(s_dock_batt, 4, buf);
         break;
     }
@@ -610,7 +671,6 @@ void ui_update(const app_view_t *v)
 
     const bool banner = v->peer_id && m != M_ALARM && m != M_SETTINGS && m != M_OFF;
     show(s_banner, banner);
-    if (m == M_READY) show(s_ghost_hi, !banner);  // the banner sits where the ghost value is
     if (banner) {
         if (v->peer_accent != s_banner_color) {
             s_banner_color = v->peer_accent;

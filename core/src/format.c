@@ -11,7 +11,7 @@ int kt_format_duration(int32_t secs, char *buf, size_t n)
         return snprintf(buf, n, "%d:%02d", (int)(secs / 60), (int)(secs % 60));
     }
     const int32_t mins = (secs + 59) / 60;
-    return snprintf(buf, n, "%d:%02d", (int)(mins / 60), (int)(mins % 60));
+    return snprintf(buf, n, "%dh%02d", (int)(mins / 60), (int)(mins % 60));
 }
 
 int kt_format_clock(int hour, int minute, bool h24, char *buf, size_t n)

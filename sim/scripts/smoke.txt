@@ -15,12 +15,24 @@ expect running
 key pwr_long
 expect idle
 
-# Touch: drum swipe opens the setter, a chip sets 10 min, START runs it
+# A swipe that starts on START (the unlock gesture, on the wrong screen) or on a chip and
+# slides off does not fire it
+drag 184 425 184 320 300
+expect idle
+drag 327 321 327 200 300
+key pwr_long
+expect idle
+
+# Touch: drum swipe opens the setter, a chip sets 10 min, START runs it. A tap that
+# registers twice on START must not reach +1 MIN / +5 MIN: the screen locks at once.
 drag 184 250 184 160 400
 expect setting
-tap 212 363
-tap 184 417
+tap 212 321
+tap 184 399
+tap 184 399
+tap 270 399
 expect running
+expect_remaining 598 600
 wait 61000
 shot running_locked.bmp
 
@@ -153,7 +165,7 @@ key peer_stop3
 wait 20000
 key peer_alarm3
 wait 1000
-tap 184 417
+tap 184 399
 expect idle
 key peer_stop3
 key pwr_long
@@ -187,7 +199,20 @@ wait 601000
 expect alarming
 wait 3540000
 expect alarming
+expect_missed 0
 wait 70000
+expect idle
+# ...and leaves "rang at ..." on the ready screen, through a reset, until a long press or
+# the next start
+expect_missed 1
+key reset
+wait 100
+expect_missed 1
+key motion
+wait 300
+shot missed.bmp
+key pwr_long
+expect_missed 0
 expect idle
 
 # A forgotten pause: screen off after 10 min; PWR wakes it, still paused; reset keeps it
@@ -206,3 +231,32 @@ key reset
 wait 100
 expect paused
 expect_remaining 594 596
+
+# The alarm ignores touch for its first 0.4 s (a finger may already be on its way to
+# where DISMISS appears); after that the pad dismisses
+key pwr_long
+expect idle
+tap 41 321
+key pwr
+wait 59960
+expect alarming
+tap 184 369
+expect alarming
+wait 400
+tap 184 369
+expect dismissed
+wait 6000
+expect idle
+
+# Hours show as "1h00", never "1:00" (chip 30, then the drum up past 59:00)
+key pwr_long
+expect idle
+tap 327 321
+drag 184 280 184 60 600
+drag 184 280 184 60 600
+drag 184 280 184 60 600
+drag 184 280 184 60 600
+drag 184 280 184 60 600
+drag 184 280 184 60 600
+value
+shot hours.bmp

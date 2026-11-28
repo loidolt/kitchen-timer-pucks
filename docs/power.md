@@ -4,7 +4,7 @@
 
 | State | Screen | CPU | Polling | Leaves it |
 |-------|--------|-----|---------|-----------|
-| On the dock | per screen policy (docs/ui.md) | awake, no light sleep (power is free; USB console works); radio on to hear other pucks (setting OTHER PUCKS) | buttons 20 Hz / 10 Hz idle | lifting it |
+| On the dock | per screen policy (docs/ui.md) | awake, no light sleep (power is free; USB console works); radio on to hear other pucks (setting HEAR OTHER PUCKS) | buttons 20 Hz / 10 Hz idle | lifting it |
 | Interacting / alarm | on | awake, 240 MHz | 20 Hz | 30 s without touch or press; an alarm left alone gives up after 1 h |
 | Timer running, nobody touching | on, 70 % | awake at 40 MHz (no light sleep while the screen is on, see below) | 20 Hz | timer ends, touch, press |
 | Paused, nobody touching | 70 %, off at 10 min | as running; light sleep once the screen is off | 20 Hz, 10 Hz idle | touch, PWR, pickup; off the dock the puck switches off at 45 min |
@@ -12,7 +12,7 @@
 | Off (AXP2101) | off | off; only the PMIC and RTC run | none | PWR press; docking (**verify**) |
 
 Goes fully off: idle or paused off the dock for 45 min, or idle or paused off the dock with
-the battery below 3350 mV for 5 s (the screen then says BATTERY EMPTY for 3 s first). A running or alarming timer is never powered off. A paused one
+the battery below 3350 mV for 5 s (the screen then says EMPTY: PUT ON DOCK for 3 s first). A running or alarming timer is never powered off. A paused one
 is saved and comes back paused. While running on a low battery the header says LOW BATTERY
 instead of "ready".
 
@@ -80,7 +80,7 @@ The firmware logs battery voltage and gauge percentage every 5 minutes while off
 dock, and prints the last session when docked.
 
 1. Charge on the dock until the dock face shows `full`.
-2. Lift it, set **3:00** (three quick flicks up, then fine-tune slowly) and start it. Put it down somewhere and don't touch it.
+2. Lift it, set **3h00** (three quick flicks up, then fine-tune slowly) and start it. Put it down somewhere and don't touch it.
 3. When the alarm has rung, or the next morning (the puck may have switched itself off;
    pressing PWR is fine, the log carries on), put the puck back on the
    dock with USB connected to the Mac, then run `idf.py -p PORT monitor` and save the

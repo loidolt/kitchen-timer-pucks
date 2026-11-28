@@ -11,6 +11,7 @@
 //   shot FILE.bmp           save the screen
 //   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
 //   expect_poweroffs N      fail unless hal_power_off() has been called N times so far
+//   expect_missed 0|1       fail unless the "an alarm rang out unanswered" mark is clear / set
 //   value                   print state, dial value and time left
 //   chimewav N FILE.wav     chime N at gentle / urgent / full volume, for listening
 //   echo TEXT
@@ -204,6 +205,14 @@ static void exec(char *cmd)
             s_failures++;
         } else {
             printf("ok   %d power-offs\n", a);
+        }
+    } else if (!strcmp(op, "expect_missed") && sscanf(rest, "%d", &a) == 1) {
+        const int missed = app_timer()->missed_ms != 0;
+        if (missed != (a != 0)) {
+            printf("FAIL expect missed=%d, got %d\n", a != 0, missed);
+            s_failures++;
+        } else {
+            printf("ok   missed=%d\n", missed);
         }
     } else if (!strcmp(op, "chimewav") && sscanf(rest, "%d %255s", &a, s) == 2) {
         if (write_chime_wav(a, s)) printf("wav %s (%s)\n", s, kt_chime((unsigned)a)->name);

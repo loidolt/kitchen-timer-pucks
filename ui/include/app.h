@@ -28,9 +28,10 @@ extern "C" {
 #define APP_LOW_BATTERY_PCT 15        // warn on screen
 #define APP_CRITICAL_BATTERY_MV 3350  // idle off the dock below this: power off
 #define APP_CRITICAL_HOLD_MS 5000     // ...once it has stayed below for this long (load dips don't count)
-#define APP_CRITICAL_NOTICE_MS 3000   // then "BATTERY EMPTY" shows this long before the puck goes off
+#define APP_CRITICAL_NOTICE_MS 3000   // then "EMPTY: PUT ON DOCK" shows this long before the puck goes off
 
 #define APP_SETTINGS_CLOSE_AFTER_MS (30 * 1000)
+#define APP_PAUSED_REMIND_EVERY_MS (60 * 1000)  // paused: a soft double note, while the screen is on
 #define APP_PEER_EXPIRE_MS (15 * 1000)       // no refresh from a peer: assume it stopped
 #define APP_PEER_CHIME_EVERY_MS (8 * 1000)
 #define APP_PEER_CHIME_FOR_MS (3 * 60 * 1000)
@@ -70,6 +71,8 @@ typedef struct {
     bool clock_24h;
     bool dock_face;           // idle on the dock: show the dim face
     bool screen_off;          // display is off: touch only wakes
+    bool missed_valid;        // an alarm rang out unanswered (idle only): show "rang at"
+    int missed_hour, missed_min;
     bool low_battery;         // off the dock and under APP_LOW_BATTERY_PCT
     bool battery_empty;       // about to switch off: say so
     bool wake_only;           // screen is on only for another puck's banner: touch and PWR just wake

@@ -27,6 +27,7 @@ static unsigned start(kt_timer_t *t, int32_t secs, int64_t now_ms, bool remember
     t->total_ms = secs * 1000;
     t->remaining_ms = 0;
     if (remember) t->last_s = secs;
+    t->missed_ms = 0;
     enter(t, KT_STATE_RUNNING, now_ms);
     return KT_R_CHANGED | KT_R_PERSIST;
 }
@@ -82,8 +83,12 @@ unsigned kt_timer_handle(kt_timer_t *t, const kt_event_t *ev, int64_t now_ms)
         case KT_EV_EDIT: return r | open_setter(t, now_ms);
         case KT_EV_START: return r | start(t, ev->arg, now_ms, true);
         case KT_EV_REPEAT_LAST: return r | start(t, t->last_s, now_ms, true);
-        case KT_EV_TICK:
-        case KT_EV_CANCEL: return r;
+        case KT_EV_BUTTON_LONG:
+        case KT_EV_CANCEL:
+            if (t->missed_ms == 0) return ev->type == KT_EV_CANCEL ? r : r | KT_R_IGNORED;
+            t->missed_ms = 0;  // "rang at ..." has been seen
+            return r | KT_R_CHANGED | KT_R_PERSIST;
+        case KT_EV_TICK: return r;
         default: return r | KT_R_IGNORED;
         }
 
@@ -162,8 +167,12 @@ unsigned kt_timer_handle(kt_timer_t *t, const kt_event_t *ev, int64_t now_ms)
             return r | start(t, ev->arg, now_ms, false) | KT_R_ALARM_STOP;
         case KT_EV_CANCEL: return r | go_idle(t, now_ms) | KT_R_ALARM_STOP;
         case KT_EV_TICK:
-            // Unattended for an hour: stop, so the puck can dim and power down.
-            if (now_ms - t->alarm_start_ms >= KT_ALARM_GIVE_UP_MS) return r | go_idle(t, now_ms) | KT_R_ALARM_STOP;
+            // Unattended for an hour: stop, so the puck can dim and power down. Remember
+            // when it rang, so whoever comes back sees that a timer finished.
+            if (now_ms - t->alarm_start_ms >= KT_ALARM_GIVE_UP_MS) {
+                t->missed_ms = t->alarm_start_ms;
+                return r | go_idle(t, now_ms) | KT_R_ALARM_STOP;
+            }
             return r;
         default: return r | KT_R_IGNORED;
         }
@@ -189,6 +198,7 @@ void kt_timer_time_jump(kt_timer_t *t, int64_t delta_ms)
 {
     if (t->state == KT_STATE_RUNNING) t->end_ms += delta_ms;
     if (t->state == KT_STATE_ALARMING || t->state == KT_STATE_DISMISSED) t->alarm_start_ms += delta_ms;
+    if (t->missed_ms != 0) t->missed_ms += delta_ms;
     t->state_since_ms += delta_ms;
 }
 
@@ -272,6 +282,7 @@ void kt_timer_save(const kt_timer_t *t, int64_t now_ms, kt_saved_t *out)
     out->alarm_start_ms = t->alarm_start_ms;
     out->saved_at_ms = now_ms;
     out->remaining_at_save_ms = kt_timer_remaining_ms(t, now_ms);
+    out->missed_ms = t->missed_ms;
     out->checksum = saved_checksum(out);
 }
 
@@ -296,6 +307,7 @@ bool kt_timer_restore(kt_timer_t *t, const kt_saved_t *in, int64_t now_ms, bool 
     }
     kt_timer_init(t, in->last_s, now_ms);
     t->total_ms = in->total_ms;
+    t->missed_ms = time_valid ? in->missed_ms : 0;  // a time of day needs a clock
 
     switch ((kt_state_t)in->state) {
     case KT_STATE_PAUSED:

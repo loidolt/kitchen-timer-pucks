@@ -13,7 +13,7 @@ Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) on a magnetic charging dock.
 | Phase | State |
 |-------|-------|
 | 0 Bring-up | Firmware builds. **Waiting for hardware test** (checklist below) |
-| 1 Timer core | Done: state machine, time math, persistence, button gestures. 31 host tests pass |
+| 1 Timer core | Done: state machine, time math, persistence, button gestures. 32 host tests pass |
 | 2 UI | Direction B "Big Type" built and passing the simulator smoke test. Ported: `firmware/app` builds. **Waiting for hardware test** |
 | 3 Power | Light sleep, SNTP while docked, provisioning, low-battery off, battery log, opt-in rotation. Builds; simulator-tested. **Waiting for hardware test** |
 | 4 Polish | Bell chimes per puck, settings screen, alarm sync over ESP-NOW, flip dwell. Builds; simulator-tested. **Waiting for hardware test** |
@@ -35,7 +35,7 @@ firmware/
     XPowersLib/                  AXP2101 driver, vendored (see VENDORED.md)
   partitions.csv, sdkconfig.common
 tests/      host unit tests
-tools/      gen_fonts.sh, provision.py (per-puck identity), batlog.py (battery runtime)
+tools/      gen_fonts.sh (+ font_tabular.py), provision.py (per-puck identity), batlog.py (battery runtime)
 assets/     source fonts (Barlow Condensed, OFL)
 docs/
 ```
@@ -70,7 +70,7 @@ Every new terminal that builds firmware needs:
 cmake -S tests -B build/tests -G Ninja && cmake --build build/tests && ./build/tests/test_core
 ```
 
-Runs with AddressSanitizer and UBSan. Expected last line: `395 checks, 0 failures`.
+Runs with AddressSanitizer and UBSan. Expected last line: `414 checks, 0 failures`.
 
 ## Simulator (no board needed)
 
@@ -112,7 +112,8 @@ Headless mode runs scripts and saves screenshots (used for UI checks and mockups
 ctest --test-dir build/sim
 ```
 
-Fonts: after changing sizes or glyphs in `tools/gen_fonts.sh`, run it (needs Node) and rebuild.
+Fonts: after changing sizes or glyphs in `tools/gen_fonts.sh`, run it (needs Node and Python 3) and rebuild.
+It also makes the digits equal-width (`tools/font_tabular.py`).
 
 Not simulated: the hardware itself (display driver, PMIC, IO expander, IMU). Phase 0
 bring-up needs the real board.
@@ -249,8 +250,8 @@ No hardware needed. Covered by the host tests.
       at the edges.
 - [ ] Swipe the digits up: the time grows one step per ~1 cm, with a faint click. Swipe down:
       it shrinks. Does the direction feel natural?
-- [ ] Chip `10` then START: runs. After 4 s, taps do nothing; swipe up from the bottom edge
-      unlocks (PAUSE, +1 MIN, +5 MIN appear).
+- [ ] Chip `10` then START: runs, with two rising notes. Taps do nothing at once (the hint
+      lights up); swipe up from the bottom edge unlocks (PAUSE, +1 MIN, +5 MIN appear).
 - [ ] PWR: pause / resume / (on ready) start. Hold PWR 1.5 s: cancels.
 - [ ] Mid-run, hold PWR for 10 s (hardware power-off), wait 30 s, tap PWR: the timer comes
       back running with the right time left (needs the RTC set: Phase 0 RTC page), and the
@@ -265,14 +266,49 @@ No hardware needed. Covered by the host tests.
       +5 MIN snoozes, DISMISS or PWR stops it. Is the first, gentle chime audible from
       across the kitchen? After DISMISS no further chime plays.
 - [ ] Leave an alarm alone: after 1 h it gives up, the screen goes dark and, off the dock,
-      the puck switches itself off.
-- [ ] Pause a timer and leave it: screen off after 10 min; PWR wakes it, still paused.
+      the puck switches itself off. Switched on again (or picked up before that), the ready
+      screen says "rang at" with the right time, until the next start or a PWR long press.
+- [ ] Pause a timer and leave it: two falling notes, then a soft double note every minute;
+      screen off after 10 min; PWR wakes it, still paused.
 - [ ] Wet fingers on the locked running screen: no changes.
 - [ ] Leave it idle off the dock: dims at 30 s, off at 2 min. The first PWR press only wakes
       it. Picking it up wakes it too. Note whether a touch wakes it (it may not).
 - [ ] After 40 s untouched on the running screen, the unlock swipe still works first time.
-- [ ] On the dock: dim face with the number and charge after 10 s.
+- [ ] On the dock: dim face with the number (in the puck's colour) and charge after 10 s.
 - [ ] Note any lag in the drum or the countdown.
+
+**How it feels to use** (from the UX review, docs/ui.md)
+
+- [ ] Dock face at 12 %: is the number readable from 2 m in daylight, and not a glow in a
+      dark kitchen at night? Note a better level if not.
+- [ ] Running screen (70 %) under the brightest light in the kitchen, from 3 m and from 45°
+      to the side: can you read the time?
+- [ ] The tide tint: visible at all at 70 %? If the panel crushes it to black, say so.
+- [ ] Set 1 h on the drum: it reads `1h00`, and `59:00` shows `1h00` as the next value.
+- [ ] Watch a timer count through 9:20, 9:19 ... 9:10: the digits stay in place.
+- [ ] With wet fingers, tap each chip five times and START five times. Count wrong chips,
+      missed taps and taps that register twice (a double tap on START must not add time).
+- [ ] With wet fingers, set 7:00 and 1:30 with the drum. Note overshoot and whether a single
+      step is easy to land.
+- [ ] Leave a few drops of water on a locked running screen for a minute: it stays locked.
+- [ ] Pick a running puck up by its sides ten times without looking. Count how often PWR or
+      BOOT gets pressed. When it pauses, do you hear it?
+- [ ] Start, pause, resume and cancel cues, and the paused reminder: audible at arm's
+      length, not annoying? Try ALARM VOLUME at SOFT and LOUD.
+- [ ] Alarm, first 20 s, with the extractor fan on, from the next room: heard or not?
+      Repeat at SOFT and LOUD.
+- [ ] Two pucks alarming together: can you tell which chime is which with your eyes closed?
+- [ ] Alarm blink from 3 m: noticeable in the corner of the eye? Unpleasant up close?
+- [ ] As the alarm appears, tap where DISMISS is straight away: nothing for the first
+      moment, then it dismisses. Does the delay feel like a missed tap?
+- [ ] The four colours side by side on the real panel. If someone in the household is
+      red-green colour blind, ask them to tell pucks 2 and 3 apart.
+- [ ] Screen off, press PWR once: how long until the screen is on? Does it feel like a
+      swallowed press?
+- [ ] Another puck's alarm while this one runs or is paused: the banner replaces the top
+      line and the time stays fully visible.
+- [ ] With ROTATE SCREEN on, upside down: every touch lands under the finger, and the
+      unlock swipe starts from the edge nearest you.
 
 ### Phase 3: power and time (`firmware/app`), after Phase 2 passes
 
@@ -301,4 +337,4 @@ No hardware needed. Covered by the host tests.
 - [ ] Alarm sync: two pucks, one on the dock. Let the other one's alarm go off (on the dock
       or off it): the docked one chimes softly every 8 s and shows "PUCK n IS DONE" in that
       puck's colour. Dismissing stops it within a few seconds.
-- [ ] With OTHER PUCKS off, nothing happens on the docked puck.
+- [ ] With HEAR OTHER PUCKS off, nothing happens on the docked puck.

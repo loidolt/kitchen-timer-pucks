@@ -9,7 +9,7 @@ SRC=assets/fonts
 OUT=ui/fonts
 mkdir -p "$OUT"
 
-DIGITS="0x30-0x3A"          # 0-9 and ':'
+DIGITS="0x30-0x3A,0x68"     # 0-9, ':' and 'h' (hours: "1h10")
 SIGNS="0x2B,0x2D,0x2212"    # + - and the real minus sign
 ASCII="0x20-0x7E"
 
@@ -32,3 +32,6 @@ gen kt_digits_56   56 BarlowCondensed-SemiBold.ttf "$DIGITS"
 gen kt_text_34     34 BarlowCondensed-Bold.ttf     "$ASCII"
 gen kt_text_26     26 BarlowCondensed-Medium.ttf   "$ASCII" lv_font_montserrat_24
 gen kt_text_22     22 BarlowCondensed-Medium.ttf   "$ASCII" lv_font_montserrat_20
+
+# Equal-width digits, so the time stands still while it counts.
+python3 tools/font_tabular.py "$OUT/kt_digits_168.c" "$OUT/kt_digits_150.c" "$OUT/kt_digits_56.c"
