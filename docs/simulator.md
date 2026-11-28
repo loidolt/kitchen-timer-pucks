@@ -30,7 +30,8 @@ cmake -S sim -B build/sim -G Ninja && cmake --build build/sim
 | `]` `[` `0` | time 4x faster / slower / real time |
 
 The window title shows state, speed, dock, battery and screen brightness. `--puck 2..4`
-switches the accent colour and chime. `--fresh` clears saved state.
+switches the accent colour and chime. `--fresh` clears the saved timer and settings in
+the chosen state directory. The X key simulates a reset that preserves both records.
 
 ## Headless mode
 
@@ -47,6 +48,12 @@ ctest --test-dir build/sim
 ```
 
 The screenshots on this site are made this way, by `tools/docs_shots.sh`.
+
+Headless `key battery_unknown` hides the percentage while retaining measured voltage.
+`key battery_ok` restores a known reading. `key clock_unset` and `key clock_set` change
+RTC validity. Reset while a run has an unset clock to exercise the saved-time pause.
+`expect_label ADD TIME` checks for an exact label in the active screen's visible object
+tree, useful when the picker and the underlying countdown share the same timer state.
 
 ## Fonts
 

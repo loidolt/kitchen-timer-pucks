@@ -31,6 +31,7 @@ static bool s_docked;
 static bool s_face_down;
 static bool s_rot180;
 static double s_battery = 82.0;  // percent
+static bool s_battery_known = true, s_clock_valid = true;
 
 static int s_brightness = 100;
 static bool s_display_on = true;
@@ -94,6 +95,8 @@ void sim_init(const sim_options_t *opt, lv_display_t *disp)
     if (s_opt.fresh) {
         char path[512];
         snprintf(path, sizeof path, "%s/timer.bin", s_opt.state_dir);
+        remove(path);
+        snprintf(path, sizeof path, "%s/settings.bin", s_opt.state_dir);
         remove(path);
     }
 
@@ -200,10 +203,17 @@ bool sim_control(const char *n)
         s_peer_info[id] = (hal_peer_t){.accent_rgb = k_accents[id - 1], .chime = (uint8_t)(id - 1)};
         if (s_peer_listen) push(HAL_IN_PEER, on ? id : -id);
         else printf("[sim] peer %d message ignored: not listening\n", id);
+    } else if (!strcmp(n, "clock_unset") || !strcmp(n, "clock_set")) {
+        s_clock_valid = !strcmp(n, "clock_set");
+    } else if (!strcmp(n, "battery_unknown")) {
+        s_battery_known = false;
+        push(HAL_IN_BATTERY, 0);
     } else if (!strcmp(n, "battery_low")) {
+        s_battery_known = true;
         s_battery = 4;  // 3336 mV in the sim's model: below the critical level
         push(HAL_IN_BATTERY, 0);
     } else if (!strcmp(n, "battery_ok")) {
+        s_battery_known = true;
         s_battery = 80;
         push(HAL_IN_BATTERY, 0);
     } else if (!strcmp(n, "faster")) {
@@ -251,7 +261,7 @@ int64_t hal_now_ms(void)
 
 bool hal_time_valid(void)
 {
-    return true;
+    return s_clock_valid;
 }
 
 void hal_local_hm(int64_t utc_ms, int *hour, int *minute)
@@ -283,7 +293,7 @@ void hal_power_get(hal_power_t *out)
         .charging = s_docked && s_battery < 100,
         .charge_done = s_docked && s_battery >= 100,
         .battery_present = true,
-        .battery_pct = (int)s_battery,
+        .battery_pct = s_battery_known ? (int)s_battery : -1,
         .battery_mv = 3300 + (int)(s_battery * 9),
     };
 }

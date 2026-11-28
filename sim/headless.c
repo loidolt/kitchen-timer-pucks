@@ -12,6 +12,7 @@
 //   expect_remaining LO HI  fail unless the time left (s) is within LO..HI
 //   shot FILE.bmp           save the screen
 //   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
+//   expect_label TEXT       require a non-hidden label with this exact text on the active screen
 //   expect_poweroffs N      fail unless hal_power_off() has been called N times so far
 //   expect_missed 0|1       fail unless the "an alarm rang out unanswered" mark is clear / set
 //   value                   print state, dial value and time left
@@ -126,6 +127,17 @@ static bool write_chime_wav(int index, const char *path)
     return true;
 }
 
+static bool has_label(lv_obj_t *obj, const char *text)
+{
+    if (lv_obj_is_hidden(obj)) return false;
+    if (lv_obj_has_class(obj, &lv_label_class) && !strcmp(lv_label_get_text(obj), text)) return true;
+    const uint32_t count = lv_obj_get_child_count(obj);
+    for (uint32_t i = 0; i < count; i++) {
+        if (has_label(lv_obj_get_child(obj, (int32_t)i), text)) return true;
+    }
+    return false;
+}
+
 static void exec(char *cmd)
 {
     char *hash = strchr(cmd, '#');
@@ -197,6 +209,13 @@ static void exec(char *cmd)
         else {
             printf("cannot write %s\n", s);
             s_failures++;
+        }
+    } else if (!strcmp(op, "expect_label")) {
+        if (!has_label(lv_screen_active(), rest)) {
+            printf("FAIL missing label '%s'\n", rest);
+            s_failures++;
+        } else {
+            printf("ok   label '%s'\n", rest);
         }
     } else if (!strcmp(op, "expect") && sscanf(rest, "%255s", s) == 1) {
         const char *now = kt_state_name(app_timer()->state);
