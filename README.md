@@ -1,9 +1,24 @@
 # Kitchen timer pucks
 
-Four identical timers, one per puck: pick it up, set a time, start it. Hardware is the
-Waveshare ESP32-S3-Touch-AMOLED-1.8 (V2) on a magnetic charging dock.
+Open-source firmware for small, single-purpose kitchen timers ("pucks"): pick one up, set
+a time, start it, put it next to the pot. Each puck is one timer. Up to four pucks share
+one firmware image and tell each other when an alarm goes off.
 
-- [docs/plan.md](docs/plan.md): decisions, power model, phases and dates
+Hardware: [Waveshare ESP32-S3-Touch-AMOLED-1.8](https://www.waveshare.com/esp32-s3-touch-amoled-1.8.htm)
+(V2 board: CO5300 panel, CST820 touch) with a 200 mAh LiPo, sitting on a magnetic USB-C
+charging dock.
+
+Features:
+
+- Big, glove- and flour-friendly UI: swipe-drum time picker, preset chips, one-button start
+- Absolute end-time timers that survive resets, brownouts and power-off (RTC + NVS)
+- Escalating synthesized bell chimes, a different pattern per puck
+- Alarm sync between pucks over ESP-NOW
+- Wi-Fi + SNTP time sync while docked, with automatic DST via POSIX TZ strings
+- Light sleep and auto power-off for a few hours of runtime on a 200 mAh cell
+- SDL desktop simulator and host unit tests, so most of it runs without a board
+
+- [docs/plan.md](docs/plan.md): design decisions, power model, timekeeping
 - [docs/hardware.md](docs/hardware.md): pin map, with a source for every pin
 - [docs/ui.md](docs/ui.md): the chosen UI ("Big Type"), screens, screen policy
 - [docs/power.md](docs/power.md): power states, time sync, provisioning, measuring battery life
@@ -40,7 +55,10 @@ assets/     source fonts (Barlow Condensed, OFL)
 docs/
 ```
 
-## Setup (macOS)
+## Setup
+
+Instructions are for macOS; on Linux use your package manager for `cmake`, `ninja` and
+`libsdl2-dev`, and `/dev/ttyACM*` for the serial port.
 
 ESP-IDF **v5.5.6** (installed at `~/esp/esp-idf`):
 
@@ -74,7 +92,7 @@ Runs with AddressSanitizer and UBSan. Expected last line: `414 checks, 0 failure
 
 ## Simulator (no board needed)
 
-Runs the real timer core, app controller and LVGL screen on the Mac. The hardware is
+Runs the real timer core, app controller and LVGL screen on your computer. The hardware is
 faked behind `hal.h`: keyboard for buttons, a virtual clock you can speed up, file-based
 "flash", and speaker output through SDL.
 
@@ -166,7 +184,7 @@ BOOT, flash again. After flashing in download mode, tap PWR or replug USB to run
   registers itself and reads each one back at every boot; if one does not stick it switches
   charging off and logs `CHARGER NOT CONFIGURED` (the bring-up Info page then shows the PMIC
   as failed). The Power page shows the value read back from the PMIC. It must say
-  `100 mA, 4200 mV` in white. If it is red, unplug and tell me.
+  `100 mA, 4200 mV` in white. If it is red, unplug the battery and do not charge it.
 - XPowersLib's own charge setters are not used: the vendored copy's
   `setChargerTerminationCurr()` overwrites the charge current (firmware/components/VENDORED.md).
 - **Never flash Waveshare's `90_axp2101_pmu` example onto a puck.** It sets 400 mA (2C).
@@ -174,12 +192,12 @@ BOOT, flash again. After flashing in download mode, tap PWR or replug USB to run
 
 ## Test on hardware
 
-Tick items as you go. For anything that fails, send the boot log (the first ~40 lines
-from `idf.py monitor`) and a note or photo of what you saw.
+Tick items as you go. For anything that fails, keep the boot log (the first ~40 lines
+from `idf.py monitor`) and a note or photo of what you saw; attach them if you open an issue.
 
 ### Before flashing (once per puck)
 
-- [ ] Label on the back says **V2** (CO5300 + CST820). If it says V1, tell me before going on.
+- [ ] Label on the back says **V2** (CO5300 + CST820). If it says V1, stop: the pin map and drivers here are for V2.
 - [ ] Capacity printed on the cell is 200 mAh.
 - [ ] Battery connector polarity matches the board marking (red to +) before plugging it in.
 
@@ -232,7 +250,7 @@ Navigation: tap the tab names at the top, or long-press BOOT for the next page.
 **IMU**
 - [ ] Flat, screen up: z ≈ +1.00. Screen down: z ≈ −1.00. `|a|` ≈ 1.00 whenever still.
 - [ ] Hold it the way it sits on the dock and note the orientation text and which axis
-      reads about ±1. Do the same upside down. (I need this to map auto-rotation.)
+      reads about ±1. Do the same upside down. (Needed to map auto-rotation.)
 - [ ] Picking it up or tapping the table shows `MOTION`. Resting shows `still`.
 
 **RTC**
@@ -301,8 +319,8 @@ No hardware needed. Covered by the host tests.
 - [ ] Alarm blink from 3 m: noticeable in the corner of the eye? Unpleasant up close?
 - [ ] As the alarm appears, tap where DISMISS is straight away: nothing for the first
       moment, then it dismisses. Does the delay feel like a missed tap?
-- [ ] The four colours side by side on the real panel. If someone in the household is
-      red-green colour blind, ask them to tell pucks 2 and 3 apart.
+- [ ] The four colours side by side on the real panel. If you can, ask someone who is
+      red-green colour blind to tell pucks 2 and 3 apart.
 - [ ] Screen off, press PWR once: how long until the screen is on? Does it feel like a
       swallowed press?
 - [ ] Another puck's alarm while this one runs or is paused: the banner replaces the top
@@ -318,7 +336,7 @@ No hardware needed. Covered by the host tests.
       `synced; clock moved ... ms; RTC updated`, and "ready at" shows the right local time.
 - [ ] Start a timer, dock it, wait for a sync: the time left does not jump.
 - [ ] Sound still works (chimes, drum clicks) after the I2S power patch.
-- [ ] Battery log run A from [docs/power.md](docs/power.md): a 3 h timer off the dock. Send me
+- [ ] Battery log run A from [docs/power.md](docs/power.md): a 3 h timer off the dock. Keep
       the `tools/batlog.py` summary.
 - [ ] Optional current measurements B.1–B.5 from docs/power.md.
 - [ ] Idle off the dock for 45 min: the puck switches itself off. PWR turns it back on.
@@ -338,3 +356,22 @@ No hardware needed. Covered by the host tests.
       or off it): the docked one chimes softly every 8 s and shows "PUCK n IS DONE" in that
       puck's colour. Dismissing stops it within a few seconds.
 - [ ] With HEAR OTHER PUCKS off, nothing happens on the docked puck.
+
+## Contributing
+
+Issues and pull requests are welcome. Before sending a change, run the host tests and the
+simulator smoke test (`ctest --test-dir build/sim`). Hardware test results, good or bad, are
+useful too: open an issue with the checklist item, the boot log and what you saw.
+
+## Safety
+
+This project charges a LiPo cell. The charge settings are written for a 200 mAh cell; if
+yours differs, change them in `firmware/components/board/board_pmic.cpp` before flashing.
+Don't leave charging cells unattended until you have checked the Phase 0 power items above.
+The software comes with no warranty (see LICENSE).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Vendored components keep their own licenses: the Waveshare
+BSP (Apache-2.0), XPowersLib (MIT) and the Barlow Condensed fonts (SIL OFL 1.1). Details in
+[firmware/components/VENDORED.md](firmware/components/VENDORED.md).

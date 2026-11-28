@@ -83,7 +83,7 @@ dock, and prints the last session when docked.
 2. Lift it, set **3h00** (three quick flicks up, then fine-tune slowly) and start it. Put it down somewhere and don't touch it.
 3. When the alarm has rung, or the next morning (the puck may have switched itself off;
    pressing PWR is fine, the log carries on), put the puck back on the
-   dock with USB connected to the Mac, then run `idf.py -p PORT monitor` and save the
+   dock with USB connected to your computer, then run `idf.py -p PORT monitor` and save the
    output (or open the monitor first and then dock it).
 4. Run the parser on the saved output:
 
@@ -91,7 +91,7 @@ dock, and prints the last session when docked.
 python3 tools/batlog.py monitor.txt --csv battery.csv
 ```
 
-Send me the summary lines. Run 2 is the same with the puck idle (no timer), to check the
+Note the summary lines. Run 2 is the same with the puck idle (no timer), to check the
 dim → off → power-off sequence.
 
 ### B. Current (optional, needs a multimeter)
@@ -109,7 +109,7 @@ cable with one wire opened. With USB **unplugged**, note the current:
 
 - Light sleep actually happens when undocked with the screen off (B.4 should be far below
   B.1; B.2 only drops by the brightness). If B.4 stays above ~10 mA, something holds a PM
-  lock or keeps waking the chip: tell me and I'll add a lock dump.
+  lock or keeps waking the chip: dump the PM locks (`esp_pm_dump_locks()`) to find it.
 - Sound still works after the I2S power patch (Snd page, and the alarm).
 - Docking a powered-off puck turns it on. If not, only PWR wakes it from "off". That's
   acceptable, but the dock face then never appears after a power-off.

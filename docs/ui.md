@@ -1,7 +1,6 @@
 # UI: direction B, "Big Type"
 
-Chosen 2026-11-27 from three directions (mockup canvas: "Kitchen puck UI directions" in
-Claude artifacts, https://claude.ai/artifact/DMbE5KX3Fme4J4RzT7JvHM).
+Chosen from three mockup directions.
 
 Code: `ui/src/ui_bigtype.c` (screen), `ui/src/app.c` (controller and screen policy).
 Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_fonts.sh`.
@@ -97,7 +96,7 @@ Pentatonic, so two pucks ringing together still sound fine.
 | 3 | Cascade | A G E C, quick run down |
 | 4 | Knock-knock | G G D, da-da-DING |
 
-Listen on the Mac: `build/sim/puck_sim --headless --run "chimewav 0 rise.wav"` (each file
+Listen on your computer: `build/sim/puck_sim --headless --run "chimewav 0 rise.wav"` (each file
 plays the pattern at gentle, urgent and full volume).
 
 ## Alarm sync
@@ -138,10 +137,9 @@ quiet buttons), `8A8A8A` hints and small print, `6A6A6A` the drum's neighbouring
 Surfaces: `1E1E1E` filled, `4A4A4A` outline. The puck's colour is the only colour, plus
 `FF6B6B` for battery warnings.
 
-## UX review (2026-11-27)
+## UX review
 
-A simulator audit (Claude artifact "Puck UI audit",
-https://claude.ai/artifact/1d2JAXUG3cLdz7t5Frnu8m) led to: hours as "1h10", equal-width
+A UX audit run in the simulator led to: hours as "1h10", equal-width
 digits, the larger START and chips, locking at once after a touch start, sound cues and
 the paused reminder, the banner in the header, the tide below the header, slide-off
 cancelling a button, the lit unlock hint, the 0.4 s alarm touch guard, "rang at", the
