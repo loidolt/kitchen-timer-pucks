@@ -1,5 +1,7 @@
 # Kitchen timer pucks
 
+[![Tests](https://github.com/loidolt/kitchen-timer-pucks/actions/workflows/tests.yml/badge.svg)](https://github.com/loidolt/kitchen-timer-pucks/actions/workflows/tests.yml)
+
 Open-source firmware for small, single-purpose kitchen timers ("pucks"): pick one up, set
 a time, start it, put it next to the pot. Each puck is one timer. Up to four pucks share
 one firmware image and tell each other when an alarm goes off.

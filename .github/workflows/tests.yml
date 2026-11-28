@@ -1,0 +1,47 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: Host tests + simulator smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build libsdl2-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja sdl2
+
+      - name: Core unit tests (ASan + UBSan)
+        run: |
+          cmake -S tests -B build/tests -G Ninja
+          cmake --build build/tests
+          ctest --test-dir build/tests --output-on-failure
+
+      - name: Build simulator
+        run: |
+          cmake -S sim -B build/sim -G Ninja
+          cmake --build build/sim
+
+      - name: Simulator smoke test (headless)
+        run: ctest --test-dir build/sim --output-on-failure
