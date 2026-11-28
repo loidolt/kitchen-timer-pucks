@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="140.200mm" height="155.200mm" viewBox="-70.100 -77.600 140.200 155.200">
+  <title>Foam 3/4 lid puck reliefs, 5 mm EVA, 1:1 (red = cut)</title>
+  <g id="cut" fill="none" stroke="#FF0000" stroke-width="0.1">
+    <rect x="-70.100" y="-77.600" width="140.200" height="155.200" rx="1.100" ry="1.100"/>
+    <rect x="-47.300" y="5.100" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+    <rect x="9.100" y="5.100" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+    <rect x="-47.300" y="-50.900" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+    <rect x="9.100" y="-50.900" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+  </g>
+</svg>
