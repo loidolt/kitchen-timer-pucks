@@ -332,10 +332,10 @@ static bool poll_imu(hal_input_t *out)
         return true;
     }
 
-    // Upside down (opt-in until the axis is confirmed on hardware). ASSUMPTION from the
-    // bring-up IMU page: upright reads y about -1 g, upside down y about +1 g.
+    // Upside down (opt-in). board_imu_read reports screen axes: upright reads y about
+    // +1 g, upside down about -1 g (measured on the bring-up IMU page, 2026-11-28).
     if (s_auto_rotate) {
-        const bool want = s_flipped ? s_gy > -0.6f : s_gy > 0.6f;
+        const bool want = s_flipped ? s_gy < 0.6f : s_gy < -0.6f;
         if (want != s_flipped) {
             s_flipped = want;
             board_display_flip(s_flipped);

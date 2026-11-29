@@ -111,8 +111,8 @@ bool board_pmic_power_off(void);
 // ---- IMU (QMI8658) ----------------------------------------------------------------
 
 esp_err_t board_imu_init(void);
-// Acceleration in g, with the saved calibration offsets subtracted. Returns false on
-// I2C error.
+// Acceleration in g in screen axes (+x right, +y up, +z out of the screen), with the
+// saved calibration offsets subtracted. Returns false on I2C error.
 bool board_imu_read(float *ax, float *ay, float *az);
 
 // Zero-offset calibration. Lay the puck flat, screen up, and keep it still: averages

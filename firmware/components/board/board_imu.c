@@ -37,7 +37,7 @@ static const char *TAG = "imu";
 #define CTRL7_AEN 0x01
 
 #define CAL_NS "imu"
-#define CAL_KEY "off"
+#define CAL_KEY "off2"  // v2: screen axes ("off" held chip-axis offsets)
 #define CAL_SAMPLES 32
 #define CAL_PERIOD_MS 50       // a bit slower than the 21 Hz ODR: no repeated samples
 #define CAL_MAX_TILT_G 0.25f   // x/y must be near 0 and z near +1 to count as flat
@@ -96,11 +96,15 @@ static bool read_raw(float a[3])
     uint8_t b[6];
     if (rd(REG_AX_L, b, sizeof b) != ESP_OK) return false;
     const float scale = 1.0f / 8192.0f;
-    for (int i = 0; i < 3; i++) a[i] = (float)(int16_t)(b[2 * i] | (b[2 * i + 1] << 8)) * scale;
-    // The chip's +z points out of the back of the board: lying screen-up read z = -1 g on
-    // hardware (2026-11-28). Flip it so +z is out of the screen (screen-up = +1 g), which
-    // is what the face-down check and the calibration expect. x and y are left as read.
-    a[2] = -a[2];
+    float s[3];  // chip axes
+    for (int i = 0; i < 3; i++) s[i] = (float)(int16_t)(b[2 * i] | (b[2 * i + 1] << 8)) * scale;
+    // Report in screen axes: +x right, +y up (toward the top of the UI), +z out of the
+    // screen. Measured on hardware (2026-11-28): screen-up read chip z = -1 g, upright read
+    // chip x = +1 g, upside down chip x = -1 g. Chip y = right follows from the chip's
+    // right-handed frame (not measured; nothing uses x yet).
+    a[0] = s[1];
+    a[1] = s[0];
+    a[2] = -s[2];
     return true;
 }
 

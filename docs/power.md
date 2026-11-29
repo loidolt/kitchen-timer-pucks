@@ -118,5 +118,6 @@ cable with one wire opened. With USB **unplugged**, note the current:
   acceptable, but the dock face then never appears after a power-off.
 - The first SNTP sync logs `synced; clock moved ... ms; RTC updated`.
 - Auto-rotation (`auto_rotate=1` in pucks.csv): turning the puck upside down flips the
-  screen, and touches still land under the finger. The y-axis sign and the CST820 panel
-  offset are assumptions until checked.
+  screen, and touches still land under the finger. The axis is measured (upright reads
+  y = +1 g in screen axes, see [hardware reference](hardware.md#register-references)); the
+  CST820 panel offset when flipped is still an assumption until checked.

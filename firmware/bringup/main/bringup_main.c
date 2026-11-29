@@ -195,17 +195,24 @@ static void build_lcd(lv_obj_t *p)
     lv_obj_set_pos(b, lv_pct(7), 260);
 }
 
-// 1 px white frame around the whole screen, on the top layer: all four edges must be
-// visible. A missing column on one side means the x-gap is wrong.
+// Edge bands on the top layer: 4 px red at the very edge, then 4 px green, then 4 px
+// blue. The outermost colour visible on each edge says how many pixels that edge hides
+// (red: none, green: 1-4, blue: 5-8, none: more), so a wrong panel gap shows as one
+// side starting on a different colour than the other.
 static void build_frame(void)
 {
-    lv_obj_t *f = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(f);
-    lv_obj_set_size(f, BSP_LCD_H_RES, BSP_LCD_V_RES);
-    lv_obj_set_style_border_width(f, 1, 0);
-    lv_obj_set_style_border_color(f, lv_color_white(), 0);
-    lv_obj_set_style_border_opa(f, LV_OPA_COVER, 0);
-    lv_obj_set_clickable(f, false);
+    static const uint32_t band[] = {0xff0000, 0x00ff00, 0x0000ff};
+    for (int i = 0; i < 3; i++) {
+        const int inset = 4 * i;
+        lv_obj_t *f = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(f);
+        lv_obj_set_pos(f, inset, inset);
+        lv_obj_set_size(f, BSP_LCD_H_RES - 2 * inset, BSP_LCD_V_RES - 2 * inset);
+        lv_obj_set_style_border_width(f, 4, 0);
+        lv_obj_set_style_border_color(f, lv_color_hex(band[i]), 0);
+        lv_obj_set_style_border_opa(f, LV_OPA_COVER, 0);
+        lv_obj_set_clickable(f, false);
+    }
 }
 
 // ---- Touch --------------------------------------------------------------------------
@@ -214,11 +221,15 @@ static void build_frame(void)
 static lv_obj_t *s_dots[MAX_DOTS];
 static int s_dot_next;
 static lv_obj_t *s_touch_label;
+// Dots and targets live on a full-screen overlay on the top layer, so their positions are
+// plain screen pixels (a page's children are placed inside its padding, which would shift
+// them off the touch point). Shown only while the Touch page is active.
+static lv_obj_t *s_touch_overlay;
 static lv_coord_t s_min_x = 9999, s_min_y = 9999, s_max_x = -1, s_max_y = -1;
 
 static void touch_cb(lv_event_t *e)
 {
-    lv_obj_t *page = lv_event_get_current_target(e);
+    (void)e;
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
     if (pt.x < s_min_x) s_min_x = pt.x;
@@ -226,11 +237,9 @@ static void touch_cb(lv_event_t *e)
     if (pt.x > s_max_x) s_max_x = pt.x;
     if (pt.y > s_max_y) s_max_y = pt.y;
 
-    lv_area_t a;
-    lv_obj_get_coords(page, &a);
     lv_obj_t *d = s_dots[s_dot_next];
     if (!d) {
-        d = lv_obj_create(page);
+        d = lv_obj_create(s_touch_overlay);
         lv_obj_remove_style_all(d);
         lv_obj_set_size(d, 10, 10);
         lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
@@ -239,7 +248,7 @@ static void touch_cb(lv_event_t *e)
         lv_obj_set_clickable(d, false);
         s_dots[s_dot_next] = d;
     }
-    lv_obj_set_pos(d, pt.x - a.x1 - 5, pt.y - a.y1 - 5);
+    lv_obj_set_pos(d, pt.x - 5, pt.y - 5);
     s_dot_next = (s_dot_next + 1) % MAX_DOTS;
 
     lv_label_set_text_fmt(s_touch_label, "x %d  y %d\nseen x %d..%d  y %d..%d\n(screen %dx%d)", (int)pt.x,
@@ -247,12 +256,67 @@ static void touch_cb(lv_event_t *e)
                           BSP_LCD_H_RES, BSP_LCD_V_RES);
 }
 
+// Touch log: where each touch started and ended, in screen pixels, so the mapping can be
+// worked out from taps on the targets below without reading the screen.
+static lv_point_t s_touch_start;
+
+static void touch_pressed_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_get_point(lv_indev_active(), &s_touch_start);
+}
+
+static void touch_released_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_point_t pt;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    ESP_LOGI(TAG, "touch: down %d,%d  up %d,%d  seen x %d..%d y %d..%d", (int)s_touch_start.x,
+             (int)s_touch_start.y, (int)pt.x, (int)pt.y, (int)s_min_x, (int)s_max_x, (int)s_min_y,
+             (int)s_max_y);
+}
+
+// Crosshair targets at known screen positions. Tap the centre of each.
+#define TGT_IN 24
+static void build_targets(void)
+{
+    static const lv_point_t t[] = {
+        {TGT_IN, TGT_IN + 60},
+        {BSP_LCD_H_RES - 1 - TGT_IN, TGT_IN + 60},
+        {TGT_IN, BSP_LCD_V_RES - 1 - TGT_IN},
+        {BSP_LCD_H_RES - 1 - TGT_IN, BSP_LCD_V_RES - 1 - TGT_IN},
+        {BSP_LCD_H_RES / 2, BSP_LCD_V_RES / 2},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        for (int k = 0; k < 2; k++) {
+            lv_obj_t *bar = lv_obj_create(s_touch_overlay);
+            lv_obj_remove_style_all(bar);
+            lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_color(bar, lv_color_hex(0x00e5ff), 0);
+            lv_obj_set_size(bar, k ? 1 : 25, k ? 25 : 1);
+            lv_obj_set_pos(bar, t[i].x - (k ? 0 : 12), t[i].y - (k ? 12 : 0));
+            lv_obj_set_clickable(bar, false);
+        }
+        ESP_LOGI(TAG, "touch target %d at %d,%d", (int)i + 1, (int)t[i].x, (int)t[i].y);
+    }
+}
+
 static void build_touch(lv_obj_t *p)
 {
     lv_obj_set_scrollable(p, false);
-    s_touch_label = label(p, &lv_font_montserrat_20, "Draw with a finger.\nTry all four edges and corners.");
+    s_touch_label = label(p, &lv_font_montserrat_20, "Tap each cross, then draw.\nTry all four edges and corners.");
     lv_obj_align(s_touch_label, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_add_event_cb(p, touch_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(p, touch_pressed_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(p, touch_released_cb, LV_EVENT_RELEASED, NULL);
+
+    s_touch_overlay = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_touch_overlay);
+    lv_obj_set_pos(s_touch_overlay, 0, 0);
+    lv_obj_set_size(s_touch_overlay, BSP_LCD_H_RES, BSP_LCD_V_RES);
+    lv_obj_set_clickable(s_touch_overlay, false);
+    lv_obj_set_hidden(s_touch_overlay, true);
+    build_targets();
 }
 
 // ---- Keys ---------------------------------------------------------------------------
@@ -374,8 +438,8 @@ static const char *orientation(float ax, float ay, float az)
 {
     if (az > 0.8f) return "face UP";
     if (az < -0.8f) return "face DOWN";
-    if (ay < -0.6f) return "upright";
-    if (ay > 0.6f) return "upside down";
+    if (ay > 0.6f) return "upright";
+    if (ay < -0.6f) return "upside down";
     if (ax > 0.6f || ax < -0.6f) return "on its side";
     return "tilted";
 }
@@ -544,6 +608,7 @@ static void events_timer_cb(lv_timer_t *t)
         }
     }
     const uint32_t page = lv_tabview_get_tab_active(s_tv);
+    lv_obj_set_hidden(s_touch_overlay, page != PG_TOUCH);
     if (page == PG_KEYS) keys_refresh();
     if (page == PG_IMU) imu_refresh();
 }
