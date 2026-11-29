@@ -18,6 +18,7 @@ Every pin below cites its source. Where sources disagree or say nothing, it is m
 - Charger enable and gauge share 18h. Charge current, precharge, termination and target voltage occupy 61h–64h. The V2 two-wire pack uses fixed TS input (50h bit 4), with TS ADC measurement off (30h bit 1). The input limit is in 16h and the power-key controls are in 22h and 27h. For the read-only boot dump, 14h/1Ah/24h/69h describe system voltage, warning thresholds, power-down voltage and CHGLED. The DCDC and LDO blocks start at 80h and 90h. [AXP2101 datasheet, register map](https://files.waveshare.com/wiki/common/X-power-AXP2101_SWcharge_V1.0.pdf)
 - Control_1 holds STOP and the hour format. Calendar registers 04h–0Ah contain the oscillator-stop flag and BCD date/time. [PCF85063A datasheet, registers and STOP function](https://www.nxp.com/docs/en/data-sheet/PCF85063A.pdf)
 - The IMU driver uses WHO_AM_I (00h), CTRL1/2/7 (02h/03h/08h), the accelerometer output beginning at 35h and RESET (60h). [QMI8658A datasheet, register tables](https://files.waveshare.com/wiki/common/QMI8658A_Datasheet_Rev_A.pdf)
+- IMU axes on the board (measured): the chip's +z points out of the back, so lying screen-up reads z = −1 g raw. The driver negates z, so every reading the firmware sees has +z out of the screen. x and y are passed through as read; their directions are still to be confirmed (Phase 0 IMU checks). An optional flat zero-offset calibration (bring-up IMU page) is stored in NVS namespace `imu` and subtracted in the driver.
 
 ## Board revision
 

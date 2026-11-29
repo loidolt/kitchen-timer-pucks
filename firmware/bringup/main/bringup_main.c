@@ -396,17 +396,89 @@ static void imu_refresh(void)
     const int64_t now = esp_timer_get_time() / 1000;
     if (jolt > 0.12f) s_motion_until = now + 700;
 
-    lv_label_set_text_fmt(s_imu_label, "x %+.2f g\ny %+.2f g\nz %+.2f g\n|a| %.2f g\n\n%s", ax, ay, az,
-                          sqrtf(ax * ax + ay * ay + az * az), orientation(ax, ay, az));
+    // LVGL's built-in printf has no float support (CONFIG_LV_USE_FLOAT is off): %f there
+    // desyncs the varargs and the %s reads a garbage pointer. Format with libc instead.
+    char buf[96];
+    snprintf(buf, sizeof buf, "x %+.2f g\ny %+.2f g\nz %+.2f g\n|a| %.2f g\n\n%s", ax, ay, az,
+             sqrtf(ax * ax + ay * ay + az * az), orientation(ax, ay, az));
+    lv_label_set_text(s_imu_label, buf);
     lv_label_set_text(s_imu_motion, now < s_motion_until ? "MOTION" : "still");
+
+    // Once a second on the serial log too, so readings can be taken while the screen faces
+    // down (or from the dock) without picking the puck up to look.
+    static int64_t s_imu_logged;
+    if (now - s_imu_logged >= 1000) {
+        s_imu_logged = now;
+        ESP_LOGI(TAG, "imu: x %+.3f y %+.3f z %+.3f |a| %.3f g  %s  %s", ax, ay, az,
+                 sqrtf(ax * ax + ay * ay + az * az), orientation(ax, ay, az),
+                 now < s_motion_until ? "MOTION" : "still");
+    }
     lv_obj_set_style_text_color(s_imu_motion, now < s_motion_until ? C_OK : C_DIM, 0);
+}
+
+static lv_obj_t *s_imu_cal;
+
+static void imu_cal_show(const char *status, lv_color_t color)
+{
+    float ox, oy, oz;
+    const bool saved = board_imu_calibration(&ox, &oy, &oz);
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s\noffsets %+.3f %+.3f %+.3f g%s", status, ox, oy, oz, saved ? "" : " (none)");
+    lv_label_set_text(s_imu_cal, buf);
+    lv_obj_set_style_text_color(s_imu_cal, color, 0);
+}
+
+// Runs one tick after the click so "keep still" is on screen during the ~1.6 s of sampling.
+static void imu_cal_run(lv_timer_t *t)
+{
+    (void)t;
+    const esp_err_t err = board_imu_calibrate_flat();
+    s_gx = s_gy = 0.0f;  // restart the motion filter on the new zero
+    s_gz = 1.0f;
+    if (err == ESP_OK) {
+        log_event("IMU calibrated");
+        imu_cal_show("Calibrated", C_OK);
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        imu_cal_show("Rejected: lay it flat, screen up, keep still", C_BAD);
+    } else {
+        imu_cal_show(esp_err_to_name(err), C_BAD);
+    }
+}
+
+static void imu_cal_cb(lv_event_t *e)
+{
+    (void)e;
+    imu_cal_show("Calibrating: keep still...", lv_color_white());
+    lv_timer_set_repeat_count(lv_timer_create(imu_cal_run, 50, NULL), 1);
+}
+
+static void imu_cal_reset_cb(lv_event_t *e)
+{
+    (void)e;
+    const esp_err_t err = board_imu_calibration_reset();
+    if (err == ESP_OK) log_event("IMU calibration cleared");
+    imu_cal_show(err == ESP_OK ? "Cleared: raw readings" : esp_err_to_name(err),
+                 err == ESP_OK ? C_DIM : C_BAD);
 }
 
 static void build_imu(lv_obj_t *p)
 {
     column(p);
-    s_imu_label = label(p, &lv_font_montserrat_32, "");
+    s_imu_label = label(p, &lv_font_montserrat_24, "");
     s_imu_motion = label(p, &lv_font_montserrat_48, "");
+
+    lv_obj_t *row = lv_obj_create(p);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_t *cal = button(row, "Calibrate flat", imu_cal_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_flex_grow(cal, 2);
+    lv_obj_t *reset = button(row, "Reset", imu_cal_reset_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_flex_grow(reset, 1);
+
+    s_imu_cal = label(p, &lv_font_montserrat_14, "");
+    imu_cal_show("Calibrate: lay flat, screen up, tap", C_DIM);
 }
 
 // ---- RTC ----------------------------------------------------------------------------
