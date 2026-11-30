@@ -577,7 +577,12 @@ static lv_display_t *bsp_display_lcd_init()
         },
         .flags = {
             .sw_rotate = true,
-            .buff_dma = false,
+            // kitchen-timer-pucks patch: draw buffer in internal DMA-capable RAM. Upstream
+            // leaves it to default malloc, which puts a buffer this size in PSRAM; the SPI
+            // driver then needs an equally large internal bounce buffer for every flush,
+            // and with Wi-Fi running that allocation fails and LVGL waits forever for the
+            // flush to finish (task watchdog). Height: CONFIG_BSP_DISPLAY_LVGL_BUF_HEIGHT.
+            .buff_dma = true,
 #if CONFIG_BSP_DISPLAY_LVGL_PSRAM
             .buff_spiram = false,
 #endif
@@ -611,6 +616,75 @@ static lv_display_t *bsp_display_lcd_init()
     return disp;
 }
 
+// kitchen-timer-pucks patch: when set (bring-up app), log the controller's own coordinates
+// at the start and end of each contact, before LVGL clamps them to the screen.
+#ifdef KT_TOUCH_DEBUG
+bool bsp_touch_log_raw = true;
+#else
+bool bsp_touch_log_raw;
+#endif
+
+static void touch_log_raw(uint8_t count, const esp_lcd_touch_point_data_t *point, int32_t mx, int32_t my)
+{
+    static bool down;
+    static uint16_t last_x, last_y, min_x, max_x, min_y, max_y;
+    static int32_t last_mx, last_my;
+    if (count && !down) {
+        ESP_LOGI(TAG, "touch raw down %u,%u -> %ld,%ld", point->x, point->y, (long)mx, (long)my);
+        min_x = max_x = point->x;
+        min_y = max_y = point->y;
+    }
+    if (!count && down) {
+        ESP_LOGI(TAG, "touch raw up %u,%u -> %ld,%ld  range x %u..%u y %u..%u", last_x, last_y, (long)last_mx,
+                 (long)last_my, min_x, max_x, min_y, max_y);
+    }
+    if (count) {
+        last_x = point->x;
+        last_y = point->y;
+        last_mx = mx;
+        last_my = my;
+        if (point->x < min_x) min_x = point->x;
+        if (point->x > max_x) max_x = point->x;
+        if (point->y < min_y) min_y = point->y;
+        if (point->y > max_y) max_y = point->y;
+    }
+    down = count != 0;
+}
+
+// kitchen-timer-pucks patch: map the CST820's coordinates onto the panel. Measured on
+// hardware (bring-up Touch page, 2026-11-28) the response is not linear: across the middle
+// the controller reports about 1.25x the panel's scale, while near the edges it compresses,
+// so a finger at the edge reads close to the panel's own limits. Unmapped, touches in the
+// lower third landed up to ~45 px too low (buttons there missed); a straight-line fit fixed
+// the middle but stopped ~55 px short of the right and bottom edges. Piecewise-linear
+// instead: knots at the edges (finger dragged along each edge: raw x 4-9 / 354-360,
+// y 1-6) and at the averages of 36 taps on a 3 x 3 grid at 1/4, 1/2, 3/4 of
+// the screen, over two sessions (2026-11-28, 2026-11-30), plus 27 taps on rows at y 368,
+// 400 and 432 (2026-11-30). {raw, panel} pairs, raw ascending.
+typedef struct {
+    int16_t raw, px;
+} touch_knot_t;
+
+static const touch_knot_t k_touch_x[] = {{6, 0}, {75, 92}, {193, 184}, {309, 276}, {357, BSP_LCD_H_RES - 1}};
+// Below about y 400 the controller runs out of range: crosses at y 400 read 442-447 and at
+// y 432 always 447 (its limit), so the bottom ~47 px cannot be told apart. The saturated
+// reading maps to y 412, inside every bottom-row button (START 360-437, HOLD TO CANCEL
+// 372-431, +1/+5/MORE), so a tap anywhere in that strip still hits the button there.
+static const touch_knot_t k_touch_y[] = {{3, 0},     {99, 112},  {240, 224}, {382, 336},
+                                         {406, 368}, {446, 400}, {447, 412}};
+
+static int32_t touch_map(uint16_t raw, const touch_knot_t *k, size_t n)
+{
+    if (raw <= k[0].raw) return k[0].px;
+    for (size_t i = 1; i < n; i++) {
+        if (raw <= k[i].raw) {
+            const int32_t dr = k[i].raw - k[i - 1].raw, dp = k[i].px - k[i - 1].px;
+            return k[i - 1].px + ((int32_t)(raw - k[i - 1].raw) * dp + dr / 2) / dr;
+        }
+    }
+    return k[n - 1].px;
+}
+
 // kitchen-timer-pucks patch: keep the port's interrupt-driven input registration.
 // Its default callback aborts the application on a failed I2C sample.
 static void bsp_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
@@ -621,18 +695,22 @@ static void bsp_touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     esp_err_t err = esp_lcd_touch_read_data(tp);
     if (err == ESP_OK) err = esp_lcd_touch_get_data(tp, &point, &count, 1);
     if (err != ESP_OK) {
+        if (bsp_touch_log_raw) ESP_LOGW(TAG, "touch read failed: %s (contact cancelled)", esp_err_to_name(err));
         // Cancel an in-progress contact so a failed read cannot click its target.
         wait_for_lift = true;
         lv_indev_reset(indev, NULL);
         data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
+    const int32_t mx = count ? touch_map(point.x, k_touch_x, sizeof k_touch_x / sizeof k_touch_x[0]) : 0;
+    const int32_t my = count ? touch_map(point.y, k_touch_y, sizeof k_touch_y / sizeof k_touch_y[0]) : 0;
+    if (bsp_touch_log_raw) touch_log_raw(count, &point, mx, my);
     if (!count) wait_for_lift = false;
     if (wait_for_lift) count = 0;
     data->state = count ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     if (count) {
-        data->point.x = point.x;
-        data->point.y = point.y;
+        data->point.x = mx;
+        data->point.y = my;
     }
 }
 

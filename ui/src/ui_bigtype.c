@@ -53,6 +53,7 @@ LV_FONT_DECLARE(kt_text_22);
 #define CHIP_SLIDE_MS 200      // the selected-chip outline slides to another chip this long
 #define ROLL_MS 180            // a chip tap: the new time rolls in from above or below
 #define ROLL_PX 18
+#define DRUM_ROLL_MS 110       // a drum step: the new value eases from where the old one was
 #define DRUM_REST_MS 220       // the drum, let go mid-step, glides back onto the value
 #define PRESS_DIP_PX 3         // ...and in by this much all round, corners following
 #define PRESS_MS 90            // buttons dip under the finger this fast
@@ -115,6 +116,7 @@ static lv_obj_t *s_chip_hl;          // outline on the chip that matches the tim
 static int32_t s_chip_sel = -2;      // its chip, -1 none, -2 not placed yet (no slide)
 static int32_t s_chip_hl_x;
 static int32_t s_drum_off;           // the drum's follow-the-finger offset, px
+static int32_t s_drum_roll;          // a drum step's roll-in, eased back to 0, px (added to s_drum_off)
 static int s_roll_dir;               // a chip tap is changing the time: roll from +1 below / -1 above
 static int32_t s_ready_shown = -1;   // the time the ready screen showed last
 static int32_t s_tide_h;             // the tide's height for the time left
@@ -124,6 +126,7 @@ static void dock_num_cb(lv_event_t *e);
 static void press_feedback(lv_obj_t *b, lv_color_t pressed_bg);
 static void press_tint(lv_obj_t *b, lv_color_t tint, lv_opa_t opa);
 static void drum_off_cb(void *o, int32_t v);
+static void drum_roll_cb(void *o, int32_t v);
 static void glide_ex(void *var, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, uint32_t ms, uint32_t delay,
                      lv_anim_path_cb_t path, lv_anim_completed_cb_t done);
 // Add-time picker ("MORE" next to +1 / +5): a wheel of minutes over the running or alarm screen.
@@ -207,6 +210,28 @@ static void guard_repeat(void)
     s_repeat_until = lv_tick_get() + REPEAT_GUARD_MS;
 }
 
+#ifdef KT_TOUCH_DEBUG
+// Touch-debug builds (firmware: idf.py -DKT_TOUCH_DEBUG=1): every button's outcome, with
+// the point and its label, so a missed tap shows whether it never arrived, landed beside
+// the button, slid off (PRESS_LOST) or was absorbed by a guard.
+#include <stdio.h>
+static void touch_debug_cb(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    const char *what = code == LV_EVENT_PRESSED ? "pressed" : code == LV_EVENT_CLICKED ? "CLICKED"
+                     : code == LV_EVENT_PRESS_LOST ? "press LOST" : code == LV_EVENT_RELEASED ? "released" : NULL;
+    if (!what) return;
+    lv_obj_t *b = lv_event_get_current_target(e);
+    lv_obj_t *l = lv_obj_get_child(b, 0);
+    lv_point_t p = {0, 0};
+    if (lv_indev_active()) lv_indev_get_point(lv_indev_active(), &p);
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    printf("ui: button '%s' %s at %d,%d (button %d,%d..%d,%d)\n", l ? lv_label_get_text(l) : "?", what, (int)p.x,
+           (int)p.y, (int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2);
+}
+#endif
+
 static void button_press_cb(lv_event_t *e)
 {
     lv_indev_t *in = lv_indev_active();
@@ -217,6 +242,9 @@ static void button_press_cb(lv_event_t *e)
          LV_ABS(p.x - s_repeat_point.x) <= REPEAT_RADIUS_PX && LV_ABS(p.y - s_repeat_point.y) <= REPEAT_RADIUS_PX)) {
         lv_indev_wait_release(in);  // a slow lift must not turn an ignored press into a click
         lv_event_stop_processing(e);
+#ifdef KT_TOUCH_DEBUG
+        printf("ui: press at %d,%d absorbed by a guard (alarm start or repeat)\n", (int)p.x, (int)p.y);
+#endif
     }
 }
 
@@ -229,6 +257,9 @@ static lv_obj_t *button(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32
     // on a button, like the unlock swipe, must never press it.)
     lv_obj_set_press_lock(b, false);
     lv_obj_add_event_cb(b, button_press_cb, LV_EVENT_PRESSED, NULL);
+#ifdef KT_TOUCH_DEBUG
+    lv_obj_add_event_cb(b, touch_debug_cb, LV_EVENT_ALL, NULL);
+#endif
     lv_obj_set_pos(b, x, y);
     lv_obj_set_size(b, w, h);
     lv_obj_set_style_radius(b, 18, 0);
@@ -260,7 +291,7 @@ static void show(lv_obj_t *o, bool on) { lv_obj_set_hidden(o, !on); }
 
 static void click_tick(void)
 {
-    const hal_note_t n = {2400, 6};
+    const hal_note_t n = {1400, 10, KT_NOTE_SOFT};
     hal_audio_play(&n, 1, 12);  // a faint detent click under the finger
 }
 
@@ -313,8 +344,14 @@ static void drum_cb(lv_event_t *e)
     const int32_t detent = DRUM_STEP_PX * 4;
     const int32_t steps = (s_drum_travel + (s_drum_travel >= 0 ? detent / 2 : -detent / 2)) / detent;
     s_drum_travel -= steps * detent;
+    const int32_t was_at = s_drum_off + s_drum_roll;
     drum_off_cb(s_drum, -s_drum_travel / 8);
     if (steps == 0) return;
+    // A step moves the follow offset by a whole detent (from one side of the value to the
+    // other). The new value takes over exactly where the old one was drawn and eases from
+    // there into its offset, so a step never shows as a jump. Offset only, no fade: flicks
+    // step many times a second.
+    glide_ex(s_drum, drum_roll_cb, was_at - s_drum_off, 0, DRUM_ROLL_MS, 0, lv_anim_path_ease_out, NULL);
     int32_t v = app_timer()->set_s;
     for (int32_t i = 0; i < (steps > 0 ? steps : -steps); i++) v = kt_dial_step(v, steps > 0 ? +1 : -1);
     if (v < 1) v = kt_dial_step(0, +1);
@@ -575,10 +612,16 @@ static void shield_cb(lv_event_t *e)
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
     if (s_mode == M_DOCK || s_mode == M_OFF || s_wake_only) {
+#ifdef KT_TOUCH_DEBUG
+        if (code == LV_EVENT_PRESSED) printf("ui: shield (wake only) took press at %d,%d\n", (int)p.x, (int)p.y);
+#endif
         if (code == LV_EVENT_PRESSED) app_wake();
         return;
     }
     if (code == LV_EVENT_PRESSED) {
+#ifdef KT_TOUCH_DEBUG
+        printf("ui: shield (locked screen) took press at %d,%d\n", (int)p.x, (int)p.y);
+#endif
         s_hint_until = lv_tick_get() + HINT_LIT_MS;  // "I felt that: this is how"
         s_shield_y0 = p.y;
         s_shield_tracking = p.y >= UNLOCK_ZONE_Y;
@@ -1179,14 +1222,27 @@ static void chip_select(int32_t value)
 }
 
 // The drum follows the finger between values: the column of times moves with it by up to
-// half a step, flips to the next value, and glides back to rest when the finger lifts.
+// half a step, rolls on to the next value, and glides back to rest when the finger lifts.
+static void drum_apply(void)
+{
+    const int32_t v = s_drum_off + s_drum_roll;
+    digits_ty_cb(s_digits, v);
+    lv_obj_set_style_translate_y(s_ghost_hi, v, 0);
+    lv_obj_set_style_translate_y(s_ghost_lo, v, 0);
+}
+
 static void drum_off_cb(void *o, int32_t v)
 {
     (void)o;
     s_drum_off = v;
-    digits_ty_cb(s_digits, v);
-    lv_obj_set_style_translate_y(s_ghost_hi, v, 0);
-    lv_obj_set_style_translate_y(s_ghost_lo, v, 0);
+    drum_apply();
+}
+
+static void drum_roll_cb(void *o, int32_t v)
+{
+    (void)o;
+    s_drum_roll = v;
+    drum_apply();
 }
 
 // Every button dips under the finger: in by PRESS_DIP_PX all round, its colour shifted. Its
@@ -1323,6 +1379,8 @@ static void enter_mode(mode_t m)
     lv_anim_delete(s_digits, opa_cb);
     lv_obj_set_style_opa(s_digits, LV_OPA_COVER, 0);
     lv_anim_delete(s_drum, drum_off_cb);
+    lv_anim_delete(s_drum, drum_roll_cb);
+    s_drum_roll = 0;
     lv_anim_delete(s_chip_hl, chip_hl_x_cb);
     s_chip_sel = -2;
     s_roll_dir = 0;

@@ -93,16 +93,18 @@ static void play_chime(int volume, int repeats)
 // change someone causes makes a short sound. Rising = going, falling = stopped. Without
 // them a timer paused by a grip on the side button would sit there silently and never ring.
 
+// Cues are soft tones an octave below the chimes, about half the old level: on hardware the
+// bell cues at 1.5-2.1 kHz and volume 35 were harsh and too loud for a press.
 static void play_cue(const hal_note_t *notes, size_t n)
 {
-    hal_audio_play(notes, n, scaled(35));
+    hal_audio_play(notes, n, scaled(18));
 }
 
 static void cue_for(kt_state_t before, kt_state_t after)
 {
-    static const hal_note_t go[] = {{1568, 70}, {2093, 130}};    // G6 C7
-    static const hal_note_t hold[] = {{2093, 70}, {1568, 130}};  // C7 G6
-    static const hal_note_t off[] = {{1047, 160}};               // C6
+    static const hal_note_t go[] = {{784, 70, KT_NOTE_SOFT}, {1047, 130, KT_NOTE_SOFT}};    // G5 C6
+    static const hal_note_t hold[] = {{1047, 70, KT_NOTE_SOFT}, {784, 130, KT_NOTE_SOFT}};  // C6 G5
+    static const hal_note_t off[] = {{523, 160, KT_NOTE_SOFT}};                            // C5
     if (before == after) return;
     if (after == KT_STATE_RUNNING) play_cue(go, 2);  // start, resume, snooze
     else if (after == KT_STATE_PAUSED) play_cue(hold, 2);
@@ -113,10 +115,10 @@ static void cue_for(kt_state_t before, kt_state_t after)
 // for as long as the screen stays on.
 static void run_paused_reminder(int64_t now)
 {
-    static const hal_note_t remind[] = {{1319, 110}, {1319, 200}};  // E6 E6
+    static const hal_note_t remind[] = {{659, 110, KT_NOTE_SOFT}, {659, 200, KT_NOTE_SOFT}};  // E5 E5
     if (s_timer.state != KT_STATE_PAUSED || !s_display_on) return;
     if (now < s_next_pause_remind_ms) return;
-    hal_audio_play(remind, 2, scaled(25));
+    hal_audio_play(remind, 2, scaled(13));
     s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
 }
 

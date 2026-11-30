@@ -1,6 +1,6 @@
 // Speaker output: ES8311 codec + NS4150B amp (PA on GPIO46) through the BSP's
 // esp_codec_dev handle. Notes are synthesized by the shared bell synth (kt/chime.h); the
-// codec and amp are opened per pattern and closed afterwards to save power.
+// codec and amp are opened for a pattern and closed HOLD_OPEN_MS after the last one.
 
 #include <stdatomic.h>
 #include <string.h>
@@ -45,12 +45,22 @@ static void play_pattern(const board_note_t *notes, size_t count, int volume, ui
     }
 }
 
+// The codec and amp stay open this long after the last sound. Opening them takes long
+// enough to swallow a 10 ms detent click and pops the amp, so a run of clicks or cues
+// plays through one open; the I2S channels block light sleep only during that window.
+#define HOLD_OPEN_MS 2000
+
 static void audio_task(void *arg)
 {
     (void)arg;
     uint32_t consumed = 0;
+    bool open = false;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (ulTaskNotifyTake(pdTRUE, open ? pdMS_TO_TICKS(HOLD_OPEN_MS) : portMAX_DELAY) == 0) {
+            esp_codec_dev_close(s_spk);  // idle for HOLD_OPEN_MS
+            open = false;
+            continue;
+        }
 
         board_note_t notes[MAX_NOTES];
         size_t count;
@@ -66,18 +76,20 @@ static void audio_task(void *arg)
         consumed = gen;
         if (count == 0) continue;
 
-        esp_codec_dev_sample_info_t fs = {
-            .bits_per_sample = 16,
-            .channel = 1,
-            .sample_rate = SAMPLE_RATE,
-        };
-        if (esp_codec_dev_open(s_spk, &fs) == ESP_CODEC_DEV_OK) {
+        if (!open) {
+            esp_codec_dev_sample_info_t fs = {
+                .bits_per_sample = 16,
+                .channel = 1,
+                .sample_rate = SAMPLE_RATE,
+            };
+            if (esp_codec_dev_open(s_spk, &fs) != ESP_CODEC_DEV_OK) {
+                ESP_LOGE(TAG, "codec open failed");
+                continue;
+            }
             esp_codec_dev_set_out_vol(s_spk, CODEC_OUT_VOL);
-            play_pattern(notes, count, volume, gen);
-            esp_codec_dev_close(s_spk);
-        } else {
-            ESP_LOGE(TAG, "codec open failed");
+            open = true;
         }
+        play_pattern(notes, count, volume, gen);
     }
 }
 

@@ -333,6 +333,9 @@ esp_lcd_panel_io_handle_t bsp_display_get_panel_io(void);
 struct esp_lcd_touch_s; /* = esp_lcd_touch_handle_t, kept opaque here */
 struct esp_lcd_touch_s *bsp_display_get_touch(void);
 
+// kitchen-timer-pucks patch: log raw touch-controller coordinates (bring-up diagnostics).
+extern bool bsp_touch_log_raw;
+
 /**
  * @brief Rotate screen
  *

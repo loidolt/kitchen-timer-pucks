@@ -15,7 +15,9 @@
     which holds a power-management lock and blocks light sleep. We disable them after
     initialization. The speaker handle is duplex, so the codec can enable both TX and RX during playback.
   - Register the CO5300 through the generic SPI/QSPI display port so the draw buffer is released at transfer completion.
+  - Allocate the LVGL draw buffer in internal DMA-capable RAM (`buff_dma = true`). In PSRAM, every flush needed an internal bounce buffer as large as the draw buffer, which failed once Wi-Fi was running and hung LVGL. Buffer height is `CONFIG_BSP_DISPLAY_LVGL_BUF_HEIGHT` (40 in `sdkconfig.common`).
   - Keep the touch interrupt registration and use a read callback that cancels a failed sample without aborting the timer.
+  - Map the CST820's coordinates onto the panel in that read callback (`touch_map`): the response, measured on hardware, is about 1.25x the panel scale across the middle and compresses near the edges, so the mapping is piecewise-linear through measured knots. `bsp_touch_log_raw` logs the unmapped coordinates (bring-up Touch page).
 - Note: the BSP does not drive the TCA9554 at all. LCD reset (EXIO0), display power
   (EXIO1) and touch reset (EXIO2) float high on the expander's power-on pull-ups. Our
   `board` component drives them explicitly.

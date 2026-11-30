@@ -139,6 +139,11 @@ most −59:59.
 | Paused, every 60 s while the screen is on (10 min) | the same soft note twice (E E) |
 | Each drum step, the unlock swipe | a faint click |
 
+Cues and clicks are soft, near-pure tones (G5 C6, C5, E5, a 1.4 kHz click) at about half
+the level of the first build, whose bell tones at 1.5–2.4 kHz sounded harsh on the small
+speaker. Alarm chimes keep the bell. The speaker stays powered for 2 s after a sound, so
+a run of clicks plays without the amplifier switching on for each one.
+
 A press on PWR changes state without anyone looking at the screen, and there are no
 haptics: the cue is the only feedback. The reminder exists because a timer paused by
 accident (a grip on the side button) would otherwise sit silent and never ring. Cues
@@ -292,5 +297,6 @@ paused header, alarm reveal and 12 % dock brightness were retained for the board
   no hard edge), not on/off.
 - A faint click sounds for each drum detent.
 - The drum steps half-way to the next detent (so the column, which follows the finger, is
-  never more than half a step off its value) and accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to
+  never more than half a step off its value). At a step the new value takes over where the
+  old one was drawn and eases into place over ~110 ms, so steps never show as a jump. It accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to
   4x. 5 min to 3 h takes about three flicks.

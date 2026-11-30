@@ -495,9 +495,13 @@ void hal_display_set_on(bool on)
 
 void hal_audio_play(const hal_note_t *notes, size_t count, int volume)
 {
+#ifdef KT_TEST_MUTE
+    (void)notes, (void)count, (void)volume;
+    return;  // test build: silent (CMakeLists.txt KT_TEST_MUTE)
+#endif
     board_note_t buf[32];
     if (count > 32) count = 32;
-    for (size_t i = 0; i < count; i++) buf[i] = (board_note_t){notes[i].freq_hz, notes[i].dur_ms};
+    for (size_t i = 0; i < count; i++) buf[i] = notes[i];  // same type (kt_note_t), flags included
     board_audio_play(buf, count, volume);
 }
 

@@ -276,40 +276,44 @@ static void touch_released_cb(lv_event_t *e)
              (int)s_max_y);
 }
 
-// Crosshair targets at known screen positions. Tap the centre of each.
-#define TGT_IN 24
+// Crosshair targets, numbered left to right, row by row. Rows 1-3: a 3 x 3 grid at 1/4,
+// 1/2 and 3/4 of the screen. Rows 4-6: the bottom band, where the controller's response
+// flattens out (taps on the bottom buttons read the same raw y), at y 368, 400 and 432.
+// Tap the centre of each.
 static void build_targets(void)
 {
-    static const lv_point_t t[] = {
-        {TGT_IN, TGT_IN + 60},
-        {BSP_LCD_H_RES - 1 - TGT_IN, TGT_IN + 60},
-        {TGT_IN, BSP_LCD_V_RES - 1 - TGT_IN},
-        {BSP_LCD_H_RES - 1 - TGT_IN, BSP_LCD_V_RES - 1 - TGT_IN},
-        {BSP_LCD_H_RES / 2, BSP_LCD_V_RES / 2},
-    };
-    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+    static const int gx[3] = {BSP_LCD_H_RES / 4, BSP_LCD_H_RES / 2, BSP_LCD_H_RES * 3 / 4};
+    static const int gy[6] = {BSP_LCD_V_RES / 4, BSP_LCD_V_RES / 2, BSP_LCD_V_RES * 3 / 4, 368, 400, 432};
+    for (int i = 0; i < 18; i++) {
+        const int x = gx[i % 3], y = gy[i / 3];
         for (int k = 0; k < 2; k++) {
             lv_obj_t *bar = lv_obj_create(s_touch_overlay);
             lv_obj_remove_style_all(bar);
             lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_color(bar, lv_color_hex(0x00e5ff), 0);
+            lv_obj_set_style_bg_color(bar, lv_color_hex(i < 9 ? 0x00e5ff : 0xffd54f), 0);
             lv_obj_set_size(bar, k ? 1 : 25, k ? 25 : 1);
-            lv_obj_set_pos(bar, t[i].x - (k ? 0 : 12), t[i].y - (k ? 12 : 0));
+            lv_obj_set_pos(bar, x - (k ? 0 : 12), y - (k ? 12 : 0));
             lv_obj_set_clickable(bar, false);
         }
-        ESP_LOGI(TAG, "touch target %d at %d,%d", (int)i + 1, (int)t[i].x, (int)t[i].y);
+        lv_obj_t *n = lv_label_create(s_touch_overlay);
+        lv_obj_set_style_text_font(n, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(n, lv_color_hex(i < 9 ? 0x00e5ff : 0xffd54f), 0);
+        lv_label_set_text_fmt(n, "%d", i + 1);
+        lv_obj_set_pos(n, x + 6, y - 18);
+        ESP_LOGI(TAG, "touch target %d at %d,%d", i + 1, x, y);
     }
 }
 
 static void build_touch(lv_obj_t *p)
 {
     lv_obj_set_scrollable(p, false);
-    s_touch_label = label(p, &lv_font_montserrat_20, "Tap each cross, then draw.\nTry all four edges and corners.");
+    s_touch_label = label(p, &lv_font_montserrat_20, "Tap yellow crosses 10-18, 3x each.\nThen draw along the edges.");
     lv_obj_align(s_touch_label, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_add_event_cb(p, touch_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(p, touch_pressed_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(p, touch_released_cb, LV_EVENT_RELEASED, NULL);
 
+    bsp_touch_log_raw = true;  // raw controller coordinates on the serial log too
     s_touch_overlay = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_touch_overlay);
     lv_obj_set_pos(s_touch_overlay, 0, 0);
@@ -400,7 +404,7 @@ static void build_power(lv_obj_t *p)
 static void beep_cb(lv_event_t *e)
 {
     const int vol = (int)(intptr_t)lv_event_get_user_data(e);
-    const board_note_t n[] = {{880, 400}};
+    const board_note_t n[] = {{880, 400, 0}};
     board_audio_play(n, 1, vol);
 }
 
@@ -408,7 +412,7 @@ static void chime_cb(lv_event_t *e)
 {
     (void)e;
     // E6 C6 G6: a placeholder three-note chime.
-    const board_note_t n[] = {{1319, 260}, {0, 60}, {1047, 260}, {0, 60}, {1568, 700}};
+    const board_note_t n[] = {{1319, 260, 0}, {0, 60, 0}, {1047, 260, 0}, {0, 60, 0}, {1568, 700, 0}};
     board_audio_play(n, sizeof n / sizeof n[0], 70);
 }
 
@@ -603,7 +607,7 @@ static void events_timer_cb(lv_timer_t *t)
         log_event(board_event_name(ev.type));
         if (ev.type == BOARD_EV_BOOT_LONG) next_page();
         if (ev.type == BOARD_EV_PWR_SHORT) {
-            const board_note_t n[] = {{1760, 60}};
+            const board_note_t n[] = {{1760, 60, 0}};
             board_audio_play(n, 1, 40);  // audible click confirms the press
         }
     }
