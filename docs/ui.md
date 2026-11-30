@@ -13,6 +13,10 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 <figcaption>Ready</figcaption>
 </figure>
 <figure markdown>
+![QUICK SET page](img/sim/quick_set.png)
+<figcaption>QUICK SET</figcaption>
+</figure>
+<figure markdown>
 ![Running, locked](img/sim/running_locked.png)
 <figcaption>Running, locked</figcaption>
 </figure>
@@ -48,7 +52,8 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 
 | Screen | When | Touch | PWR |
 |--------|------|-------|-----|
-| Ready | idle, setting, just dismissed | swipe the digits up/down (up = more): the column follows the finger and glides back onto the value when it lifts. Chips 1/3/5/10/15/30 set the time (the new time rolls in; an outline in the puck's colour marks the chip that matches and slides between them), START runs it. Chips and START dip under the finger | start the time shown (also during the 5 s "DONE" after a dismiss) |
+| Ready | idle, setting, just dismissed | swipe the digits up/down (up = more): the column follows the finger and glides back onto the value when it lifts. QUICK SET opens the page of preset times, START runs the time shown. Both dip under the finger | start the time shown (also during the 5 s "DONE" after a dismiss) |
+| QUICK SET | QUICK SET on the ready screen | eight big tiles, 4/8/10/15/20/30/45/60 MIN; an outline in the puck's colour marks the one matching the time set. A tile sets that time and goes back to the ready screen (the new time rolls in from the side it sits on); it never starts it. BACK changes nothing. Closes by itself after 10 s untouched, or on anything that leaves the ready screen (dock face, Settings, screen off). A tap that registers twice cannot set the tile that appears under QUICK SET, nor reach START under BACK | start the time shown (closes it) |
 | Running, locked | timer running: at once after any start, and 8 s after the last touch | everything ignored except a swipe up from the bottom edge. Any touch lights the "swipe up to unlock" hint for 1.5 s | pause |
 | Running, unlocked | after the unlock swipe | PAUSE, +1 MIN, +5 MIN, MORE (picker) | pause |
 | Paused | paused | RESUME; HOLD TO CANCEL (1 s: the puck colour fills the button, turning the words black; let go early to keep the pause). The tide's line stays where the time stopped, grey, breathing slowly; the header counts the pause from the press (PAUSED 0:07, PAUSED 12:40, PAUSED 1h05); under the time, "resume now, ready at 6:42" moves later as the pause goes on (needs the clock) | resume |
@@ -111,12 +116,24 @@ Every other change of screen is instant.
 | Value above (smaller) | 54 | 56 px digits | empty at the minimum |
 | The time | 104 | 168 px digits (150 px from 10 h) | |
 | Value below (larger) | 238 | 56 px digits | empty at the maximum |
-| Chips | 292 | 6 x 51 x 58 px (4.0 x 4.6 mm), 6 px apart | set the time, never start it |
+| QUICK SET | 292 | 336 x 58 px (26.5 x 4.6 mm), grey outline | opens the preset page |
 | START | 360 | 336 x 78 px (26.5 x 6.1 mm) | |
 
 Every button dips under the finger (in by 3 px, its fill darker or lighter, an outlined one
 faintly tinted) and fires only if the finger lifts on it: a swipe that slides off does
 nothing (so the unlock swipe, done on the wrong screen, cannot start a timer).
+
+### QUICK SET page layout
+
+| Element | y | Size | Notes |
+|---------|---|------|-------|
+| Header: puck number, "QUICK SET" | 10 | 50 px band | in the puck's colour |
+| Tiles, 2 columns x 4 rows | 58 | 164 x 68 px (12.9 x 5.4 mm), 8 px apart | 56 px digits, "MIN" after them on the baseline |
+| BACK | 364 | 336 x 70 px | outlined |
+
+The preset tiles replaced a row of six 51 x 58 px chips (1/3/5/10/15/30) under the time:
+too small and too close together for a wet fingertip. Two taps to a preset, but each
+target is over twice the size.
 
 ### How times are written
 
@@ -289,8 +306,8 @@ paused header, alarm reveal and 12 % dock brightness were retained for the board
   mockup had them above).
 - Paused digits are solid grey. The dock-face number uses the puck colour, with a
   brighter portion below the charge line.
-- Chips set the time; START or PWR then runs it. One extra tap, but a floury fingertip on
-  the wrong chip can't start a timer.
+- Presets (on the QUICK SET page) set the time; START or PWR then runs it. One extra tap,
+  but a floury fingertip on the wrong tile can't start a timer.
 - New screen: "Running, unlocked" (PAUSE, +1 MIN, +5 MIN).
 - Hours are written "1h10", not "1:10".
 - The alarm swells smoothly between the full colour and a darker shade, once a second (eased,

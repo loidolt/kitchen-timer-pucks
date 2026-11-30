@@ -1,6 +1,6 @@
 # Boundaries around a one-minute timer, without rendering a minute of intermediate frames.
 wait 200
-tap 41 321
+set 60
 queue pwr
 stall 59990
 queue pwr

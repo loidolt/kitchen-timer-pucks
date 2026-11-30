@@ -6,7 +6,7 @@ one firmware image and tell each other when an alarm goes off.
 
 <div class="shots" markdown>
 <figure markdown>
-![Ready screen: 5:00, preset chips, START](img/sim/ready.png)
+![Ready screen: 5:00, QUICK SET, START](img/sim/ready.png)
 <figcaption>Ready</figcaption>
 </figure>
 <figure markdown>
@@ -31,7 +31,7 @@ charging dock.
 
 ## Features
 
-- Big, glove- and flour-friendly UI: swipe-drum time picker, preset chips, one-button start
+- Big, glove- and flour-friendly UI: swipe-drum time picker, big QUICK SET presets, one-button start
 - Absolute end-time timers that survive resets, brownouts and power-off (RTC + NVS)
 - Escalating synthesized bell chimes, a different pattern per puck
 - Alarm sync between pucks over ESP-NOW

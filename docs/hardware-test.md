@@ -98,7 +98,7 @@ No hardware needed. Covered by the host tests.
 
 ## Phase 2: timer app (`firmware/app`), after Phase 0 passes
 
-- [ ] Boots to the ready screen: amber `1`, `5:00`, chips, START. Text crisp, nothing cut off
+- [ ] Boots to the ready screen: amber `1`, `5:00`, QUICK SET, START. Text crisp, nothing cut off
       at the edges.
 - [ ] Swipe the digits up: the time grows one step per ~1 cm, with a faint click, and the
       column of times follows the finger smoothly. Swipe down:
@@ -168,8 +168,9 @@ From the [UX review](ui.md#ux-review).
 - [ ] The tide tint: visible at all at 70 %? If the panel crushes it to black, say so.
 - [ ] Set 1 h on the drum: it reads `1h00`, and `59:00` shows `1h00` as the next value.
 - [ ] Watch a timer count through 9:20, 9:19 ... 9:10: the digits stay in place.
-- [ ] With wet fingers, tap each chip five times and START five times. Count wrong chips,
-      missed taps and taps that register twice (a double tap on START must not add time).
+- [ ] With wet fingers, set each QUICK SET tile five times and tap START five times. Count
+      wrong tiles, missed taps and taps that register twice (a double tap on START must not
+      add time; a double tap on QUICK SET must not set 45 or 60 MIN; one on BACK must not start).
 - [ ] With wet fingers, set 7:00 and 1:30 with the drum. Note overshoot and whether a single
       step is easy to land.
 - [ ] Leave a few drops of water on a locked running screen for a minute: it stays locked.

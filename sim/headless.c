@@ -8,6 +8,7 @@
 //   move X Y MS             while pressed: slide the finger to X Y over MS
 //   drag X1 Y1 X2 Y2 MS     finger moves in a straight line
 //   key NAME                any sim control: pwr, pwr_long, boot, dock, reset, ...
+//   set S                   set the ready time to S seconds (as the drum or QUICK SET would)
 //   keys NAME NAME          two controls in the same controller tick
 //   expect_remaining LO HI  fail unless the time left (s) is within LO..HI
 //   shot FILE.bmp           save the screen
@@ -220,6 +221,12 @@ static void exec(char *cmd)
         }
         s_pressed = false;
         run_ms(80);
+    } else if (!strcmp(op, "set") && sscanf(rest, "%d", &a) == 1 && a > 0) {
+        // The ready time, as the drum or a QUICK SET tile would leave it (any length).
+        const kt_state_t st = app_timer()->state;
+        if (st == KT_STATE_IDLE || st == KT_STATE_DISMISSED) app_send(KT_EV_EDIT, 0);
+        app_send(KT_EV_SET_DURATION, a);
+        run_ms(60);
     } else if (!strcmp(op, "key") && sscanf(rest, "%255s", s) == 1) {
         if (!sim_control(s)) {
             printf("unknown key '%s'\n", s);
