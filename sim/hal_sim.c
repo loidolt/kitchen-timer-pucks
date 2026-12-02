@@ -100,6 +100,8 @@ void sim_init(const sim_options_t *opt, lv_display_t *disp)
         remove(path);
         snprintf(path, sizeof path, "%s/settings.bin", s_opt.state_dir);
         remove(path);
+        snprintf(path, sizeof path, "%s/quick.bin", s_opt.state_dir);
+        remove(path);
     }
 
     if (s_opt.headless) {
@@ -372,6 +374,11 @@ static void overlay_apply(void)
     // AMOLED brightness: emulate by darkening everything.
     const int opa = s_display_on ? (100 - s_brightness) * 255 / 100 : 255;
     lv_obj_set_style_bg_opa(s_overlay, (lv_opa_t)opa, 0);
+}
+
+int sim_brightness(void)
+{
+    return s_brightness;
 }
 
 void hal_display_set_brightness(int pct)

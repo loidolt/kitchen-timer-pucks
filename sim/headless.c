@@ -15,6 +15,7 @@
 //   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
 //   expect_label TEXT       require a non-hidden label with this exact text on the active screen
 //   expect_poweroffs N      fail unless hal_power_off() has been called N times so far
+//   expect_brightness PCT   fail unless the screen was last set to this brightness
 //   expect_missed 0|1       fail unless the "an alarm rang out unanswered" mark is clear / set
 //   value                   print state, dial value and time left
 //   chimewav N FILE.wav     chime N at gentle / urgent / full volume, for listening
@@ -274,6 +275,13 @@ static void exec(char *cmd)
             s_failures++;
         } else {
             printf("ok   %d announces\n", sim_announce_count());
+        }
+    } else if (!strcmp(op, "expect_brightness") && sscanf(rest, "%d", &a) == 1) {
+        if (sim_brightness() != a) {
+            printf("FAIL expect brightness %d %%, got %d %%\n", a, sim_brightness());
+            s_failures++;
+        } else {
+            printf("ok   brightness %d %%\n", a);
         }
     } else if (!strcmp(op, "expect_poweroffs") && sscanf(rest, "%d", &a) == 1) {
         if (sim_power_off_count() != a) {

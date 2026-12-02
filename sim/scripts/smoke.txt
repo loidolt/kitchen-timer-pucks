@@ -130,7 +130,7 @@ key boot_long
 wait 100
 shot settings.bmp
 expect_setting 24-HOUR CLOCK=OFF
-tap 184 113
+tap 184 279  # 24-HOUR CLOCK, fourth row
 tap 184 411
 expect idle
 key reset
@@ -593,3 +593,86 @@ expect_no_label BACK
 expect_remaining 3598 3600
 key pwr_long
 expect idle
+
+# Settings: BRIGHTNESS scales the screen (the list scrolls; DONE stays put). The alarm
+# would still be full; here Settings itself shows the level at once.
+key boot_long
+wait 400
+expect_label QUICK SET TIMES
+expect_brightness 100
+tap 184 167
+wait 400
+expect_setting BRIGHTNESS=LOW
+expect_brightness 45
+tap 184 167
+tap 184 167
+wait 400
+expect_setting BRIGHTNESS=HIGH
+expect_brightness 100
+drag 184 330 184 150 300
+wait 800
+expect_label HEAR OTHER PUCKS
+shot settings_scrolled.bmp
+drag 184 150 184 360 300
+wait 800
+# QUICK SET TIMES: tile 1 (4 MIN) set to 13 with two slow drags (four rows each) sorts
+# to the third tile; the outline follows it. CANCEL changes nothing. The times survive a
+# reset and QUICK SET uses them.
+tap 184 223
+wait 400
+expect_label EDIT QUICK SET
+shot quick_edit.bmp
+tap 98 92
+wait 400
+expect_label TILE 1
+expect_label was 4 min
+drag 184 300 184 88 1500
+wait 900
+drag 184 300 184 88 1500
+wait 900
+shot quick_tile.bmp
+tap 270 399
+wait 400
+expect_label EDIT QUICK SET
+expect_label 13
+expect_no_label 4
+shot quick_edit_saved.bmp
+tap 270 244
+wait 400
+expect_label TILE 6
+expect_label was 30 min
+drag 184 120 184 300 200
+wait 900
+tap 100 399
+wait 400
+expect_label EDIT QUICK SET
+expect_label 30
+wait 400
+tap 270 399
+wait 400
+expect_label SETTINGS
+tap 184 411
+key reset
+wait 300
+tap 184 321
+wait 400
+expect_label 13
+tap 98 168
+expect_label 13:00
+# RESET brings back 4..60; Settings closing (any button) also closes the editor.
+key boot_long
+wait 400
+tap 184 223
+wait 400
+tap 100 399
+wait 400
+expect_label 4
+expect_no_label 13
+tap 98 92
+wait 400
+expect_label TILE 1
+key pwr
+wait 400
+expect_no_label TILE 1
+expect_no_label EDIT QUICK SET
+expect setting

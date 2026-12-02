@@ -53,7 +53,7 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 | Screen | When | Touch | PWR |
 |--------|------|-------|-----|
 | Ready | idle, setting, just dismissed | swipe the digits up/down (up = more): the column follows the finger and glides back onto the value when it lifts. QUICK SET opens the page of preset times, START runs the time shown. Both dip under the finger | start the time shown (also during the 5 s "DONE" after a dismiss) |
-| QUICK SET | QUICK SET on the ready screen | eight big tiles, 4/8/10/15/20/30/45/60 MIN; an outline in the puck's colour marks the one matching the time set. A tile sets that time and goes back to the ready screen (the new time rolls in from the side it sits on); it never starts it. BACK changes nothing. Closes by itself after 10 s untouched, or on anything that leaves the ready screen (dock face, Settings, screen off). A tap that registers twice cannot set the tile that appears under QUICK SET, nor reach START under BACK | start the time shown (closes it) |
+| QUICK SET | QUICK SET on the ready screen | eight big tiles, 4/8/10/15/20/30/45/60 MIN until changed in Settings; an outline in the puck's colour marks the one matching the time set. A tile sets that time and goes back to the ready screen (the new time rolls in from the side it sits on); it never starts it. BACK changes nothing. Closes by itself after 10 s untouched, or on anything that leaves the ready screen (dock face, Settings, screen off). A tap that registers twice cannot set the tile that appears under QUICK SET, nor reach START under BACK | start the time shown (closes it) |
 | Running, locked | timer running: at once after any start, and 8 s after the last touch | everything ignored except a swipe up from the bottom edge. Any touch lights the "swipe up to unlock" hint for 1.5 s | pause |
 | Running, unlocked | after the unlock swipe | PAUSE, +1 MIN, +5 MIN, MORE (picker) | pause |
 | Paused | paused | RESUME; HOLD TO CANCEL (1 s: the puck colour fills the button, turning the words black; let go early to keep the pause). The tide's line stays where the time stopped, grey, breathing slowly; the header counts the pause from the press (PAUSED 0:07, PAUSED 12:40, PAUSED 1h05); under the time, "resume now, ready at 6:42" moves later as the pause goes on (needs the clock) | resume |
@@ -61,7 +61,9 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 | Add-time picker | MORE on either screen above | flick or drag the wheel of minutes (1 to 120); it coasts and settles on a row, with a click per row. Tap a row to jump to it. ADD adds the amount in the band (over the alarm: snoozes that long); CANCEL adds nothing. Opens on the last amount added (10 min at first). Closes by itself after 10 s untouched, or when the timer changes state. Over the alarm the chime stops while it is open, and comes back on CANCEL, when it closes by itself, or 15 s after the last touch at most | pause / dismiss (closes it) |
 | Dock face | idle on the dock for 10 s (the ready screen fades down as the number fades up, 0.6 s) | any touch wakes (a quick fade back) | wakes only |
 | Off | idle 2 min off the dock, 5 min on it; paused 10 min | may wake (not guaranteed: the CPU sleeps) | wakes only |
-| Settings | BOOT long press on the ready screen | tap a row to toggle / cycle; DONE | closes |
+| Settings | BOOT long press on the ready screen | the rows scroll (five and a sliver of the sixth in view, a thin bar on the right); tap a row to toggle / cycle; DONE stays put | closes |
+| Edit QUICK SET | QUICK SET TIMES in Settings | the eight tiles; tap one to change it. RESET puts back 4..60 at once; DONE returns to Settings. The tile just saved is outlined where it sorted to | closes Settings |
+| Edit a tile | a tile on Edit QUICK SET | the add-time wheel of minutes (1 to 120), opened on the tile's time, header TILE n, "was 15 min" under it. SAVE keeps the new time and re-sorts the tiles; CANCEL changes nothing | closes Settings |
 
 PWR long press (1.5 s) cancels a run or dismisses an alarm; on the ready screen it clears
 "rang at". BOOT short: +1 min while running/paused/alarming, otherwise starts the ready time.
@@ -178,8 +180,10 @@ switching itself off. Needs a valid clock.
 
 | Row | Values | Notes |
 |-----|--------|-------|
-| 24-HOUR CLOCK | ON / OFF | "ready at 18:42" vs "ready at 6:42" |
 | ALARM VOLUME | SOFT / NORMAL / LOUD | 60 / 85 / 100 % of the escalation schedule (linear amplitude, same on the device and in the simulator). Plays a preview |
+| BRIGHTNESS | LOW / MEDIUM / HIGH | 45 / 70 / 100 % of every level in the screen policy (never under 4 %); the alarm and the empty-battery notice stay full. Shows at once |
+| QUICK SET TIMES | › | opens Edit QUICK SET. Whole minutes 1..120, always in ascending order, saved apart from the other settings (key `quick`) |
+| 24-HOUR CLOCK | ON / OFF | "ready at 18:42" vs "ready at 6:42" |
 | FLIP TO PAUSE | ON / OFF | face down for 0.7 s: pauses a run, dismisses an alarm |
 | ROTATE SCREEN | ON / OFF | flips the screen when held upside down (verify on hardware) |
 | HEAR OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
@@ -187,7 +191,9 @@ switching itself off. Needs a valid clock.
 A failed timer or settings write shows CHANGES NOT SAVED. The puck retries every five seconds.
 A normal idle shutdown waits for a successful save. Critical battery shutdown still takes priority.
 
-Settings close after 30 s without a touch, or on any button.
+Settings close after 30 s without a touch (scrolling and the wheel count), or on any button;
+the QUICK SET editor closes with them, unsaved tile changes dropped. Settings saved by
+older firmware (version 1) keep their values and start at HIGH brightness.
 When the battery gauge has no reading, the information line shows the puck and clock status.
 
 ## Chimes (core/src/chime.c)
@@ -233,6 +239,7 @@ the timers to work.
 | Battery nearly empty (under 3350 mV for 5 s, idle or paused, off the dock) | header says EMPTY: PUT ON DOCK for 3 s, then the puck switches off |
 | Battery under 15 %, off the dock | header says LOW BATTERY (ready and running) |
 
+The BRIGHTNESS setting scales these levels (alarm and empty notice excepted).
 Brightness goes up at once (a touch, the alarm) and comes down over about half a second.
 The three-second empty-battery notice also appears in Settings and lights an idle or
 paused screen that was dark. On a sleeping puck the first touch or PWR press still only

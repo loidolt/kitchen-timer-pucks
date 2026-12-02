@@ -51,7 +51,9 @@ LV_FONT_DECLARE(kt_text_22);
 #define RECENTRE_MS 420        // the time gains or loses a character: it glides back to centre
 #define START_MS 550           // START: the tide's line rises to its starting height this long
 #define QUICK_IDLE_MS 10000    // QUICK SET untouched this long: back to the ready screen
-#define QUICK_COUNT 8          // QUICK SET tiles, two columns
+#define QUICK_COUNT APP_QUICK_COUNT  // QUICK SET tiles, two columns (times: app_quick_min)
+#define QUICK_TW ((W - 32 - 8) / 2)  // ...each this big
+#define QUICK_TH 68
 #define ROLL_MS 180            // a quick time chosen: the new time rolls in from above or below
 #define ROLL_PX 18
 #define DRUM_ROLL_MS 110       // a drum step: the new value eases from where the old one was
@@ -67,6 +69,12 @@ LV_FONT_DECLARE(kt_text_22);
 #define PICK_LINE_SPACE 14
 #define PICK_IDLE_MS 10000     // untouched this long: the picker closes, nothing added
 #define PICK_SNAP_MS 320       // the wheel's glide to rest after a flick or a tap on a row
+#define SET_LIST_Y 86          // Settings: the scrolling list of rows, between the info line and DONE
+#define SET_LIST_H 294         // five rows and a sliver of the sixth, so it reads as "more below"
+#define SET_ROW_PITCH 56
+#define SET_ROW_H 50
+
+_Static_assert(PICK_MAX_MIN == APP_QUICK_MAX_MIN, "the tile editor reuses the add-time wheel");
 
 // Four text levels and two surfaces. Each means one thing.
 #define C_TEXT 0xFFFFFF     // the time, button labels
@@ -77,7 +85,11 @@ LV_FONT_DECLARE(kt_text_22);
 #define C_OUTLINE 0x4A4A4A  // outlined surface
 #define C_WARN 0xFF6B6B
 
-typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS, M_PICK, M_QUICK } mode_t;
+typedef enum {
+    M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS, M_PICK, M_QUICK,
+    M_QEDIT,  // Settings > QUICK SET TIMES: the tiles, a tap edits one
+    M_QTILE,  // ...editing one: the minutes wheel, CANCEL / SAVE
+} mode_t;
 
 static lv_obj_t *s_root, *s_tide, *s_id, *s_hdr, *s_ghost_hi, *s_digits, *s_ghost_lo, *s_drum;
 static lv_obj_t *s_quick_btn, *s_start, *s_unlock_hint, *s_unlock_bar;
@@ -88,11 +100,19 @@ static bool s_quick_open;
 static int32_t s_quick_ready;     // the ready time while it is open
 static int32_t s_quick_sel = -2;  // tile marked as matching that time (-1 none, -2 not drawn yet)
 static int s_quick_roll;          // set on a tile tap: the ready screen rolls the new time in
+static lv_obj_t *s_quick_num[QUICK_COUNT], *s_quick_unit[QUICK_COUNT];
+static int s_quick_shown[QUICK_COUNT];  // minutes each tile shows now (0: not drawn yet)
+// Editing the QUICK SET times, inside Settings (closes with them).
+typedef enum { QE_OFF = 0, QE_GRID, QE_TILE } qedit_t;
+static qedit_t s_qedit;
+static int s_qedit_tile;          // QE_TILE: the tile being changed
+static int s_qedit_mark = -1;     // QE_GRID: outline the tile just saved, where it sorted to
+static lv_obj_t *s_qedit_btn[2], *s_qedit_lbl[2];  // RESET, DONE
 static lv_obj_t *s_primary, *s_primary_lbl, *s_secondary, *s_secondary_lbl;
 static lv_obj_t *s_pair, *s_pair_btn[3], *s_pair_lbl[3], *s_dismiss, *s_dismiss_lbl;
 static lv_obj_t *s_dock_num, *s_dock_batt, *s_dock_tide, *s_shield;
 static int32_t s_dock_level = H;  // dock face: y of the charge line (H: none)
-static lv_obj_t *s_set_info, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
+static lv_obj_t *s_set_info, *s_set_list, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
 static lv_obj_t *s_banner, *s_banner_lbl;
 static lv_obj_t *s_pause_line, *s_resume_hint;  // paused: the frozen tide line, "resume now, ready at"
 static int32_t s_hold_w;  // how far the fill has crossed the button, 0..HOLD_W
@@ -142,6 +162,7 @@ static uint32_t s_pick_touch;     // lv tick of the last touch on it
 static int32_t s_pick_last = PICK_DEFAULT_MIN;
 static int32_t s_pick_centre;     // row under the band as drawn (-1: not read yet)
 static int32_t pick_centre_row(void);
+static void quick_label(int i);
 
 static mode_t s_mode = M_NONE;
 static uint32_t s_accent;
@@ -363,8 +384,6 @@ static void drum_cb(lv_event_t *e)
     app_send(KT_EV_SET_DURATION, v);
 }
 
-static const int32_t k_quick_min[QUICK_COUNT] = {4, 8, 10, 15, 20, 30, 45, 60};
-
 static void quick_open_cb(lv_event_t *e)
 {
     (void)e;
@@ -382,9 +401,16 @@ static void quick_close(void)
     s_quick_roll = 0;
 }
 
+static void qedit_tile_open(int i);
+
 static void quick_tile_cb(lv_event_t *e)
 {
-    const int32_t s = (int32_t)(intptr_t)lv_event_get_user_data(e) * 60;
+    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_mode == M_QEDIT) {
+        qedit_tile_open(i);
+        return;
+    }
+    const int32_t s = app_quick_min(i) * 60;
     ensure_setting();  // while the page is still open: the ready screen comes back with the new time
     const int32_t was = s_quick_ready;
     quick_close();
@@ -551,7 +577,46 @@ static void dismiss_cb(lv_event_t *e)
 
 static void setting_cb(lv_event_t *e)
 {
-    app_settings_cycle((app_setting_t)(intptr_t)lv_event_get_user_data(e));
+    const app_setting_t which = (app_setting_t)(intptr_t)lv_event_get_user_data(e);
+    if (which != APP_SET_QUICK) {
+        app_settings_cycle(which);
+        return;
+    }
+    s_qedit = QE_GRID;
+    s_qedit_mark = -1;
+    app_wake();
+    guard_repeat();  // tiles appear under the finger
+}
+
+static void set_list_scroll_cb(lv_event_t *e)
+{
+    (void)e;
+    app_touch();  // reading down the list keeps Settings open
+}
+
+// ---- QUICK SET editor ----
+
+static void qedit_tile_open(int i)
+{
+    s_qedit = QE_TILE;
+    s_qedit_tile = i;
+    s_pick_centre = -1;
+    lv_roller_set_selected(s_roller, (uint32_t)(app_quick_min(i) - 1), LV_ANIM_OFF);
+    app_wake();
+    guard_repeat();  // CANCEL / SAVE sit where the bottom row of tiles was
+}
+
+static void qedit_btn_cb(lv_event_t *e)
+{
+    const bool done = (intptr_t)lv_event_get_user_data(e) != 0;
+    if (done) {
+        s_qedit = QE_OFF;  // back to the Settings list
+        app_wake();
+    } else {
+        s_qedit_mark = -1;
+        app_quick_reset();
+    }
+    guard_repeat();
 }
 
 static void settings_done_cb(lv_event_t *e)
@@ -608,6 +673,14 @@ static void pick_btn_cb(lv_event_t *e)
         pick_touched();
         // Stop on the visible row before a coasting wheel reaches its destination.
         if (add) lv_roller_set_selected(s_roller, (uint32_t)pick_centre_row(), LV_ANIM_OFF);
+        return;
+    }
+    if (s_mode == M_QTILE) {  // the same wheel and buttons edit a QUICK SET tile: CANCEL / SAVE
+        s_qedit = QE_GRID;
+        s_qedit_mark = -1;
+        if (add) s_qedit_mark = app_quick_set(s_qedit_tile, (int)lv_roller_get_selected(s_roller) + 1);
+        app_wake();
+        guard_repeat();
         return;
     }
     if (!add) {
@@ -746,10 +819,7 @@ static void build(const app_view_t *v)
 
     // The page: two columns of minutes, the number big with "MIN" after it on its baseline.
     {
-        const int32_t tw = (W - 32 - 8) / 2, th = 68, gap = 8, unit_gap = 6;
-        const int32_t fh = lv_font_get_line_height(&kt_digits_56), uh = lv_font_get_line_height(&kt_text_26);
-        lv_point_t usz;
-        lv_text_get_size(&usz, "MIN", &kt_text_26, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        const int32_t tw = QUICK_TW, th = QUICK_TH, gap = 8;  // quick_label() places the words
         for (int i = 0; i < QUICK_COUNT; i++) {
             lv_obj_t *l;
             lv_obj_t *b = s_quick_tile[i] = button(s_root, 16 + (i % 2) * (tw + gap), HEADER_H + 8 + (i / 2) * (th + gap),
@@ -758,16 +828,13 @@ static void build(const app_view_t *v)
             style_filled(b, l, C_CHIP, C_TEXT);
             lv_obj_set_style_border_color(b, lv_color_hex(s_accent), 0);  // shown on the tile matching the time
             press_feedback(b, lv_color_hex(0x343434));  // lit a little under the finger
-            lv_label_set_text_fmt(l, "%d", (int)k_quick_min[i]);
-            lv_point_t nsz;
-            lv_text_get_size(&nsz, lv_label_get_text(l), &kt_digits_56, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-            const int32_t x0 = (tw - nsz.x - unit_gap - usz.x) / 2, y0 = (th - fh) / 2;
             lv_obj_set_align(l, LV_ALIGN_TOP_LEFT);
-            lv_obj_set_pos(l, x0, y0);
-            lv_obj_t *u = label(b, &kt_text_26, C_DIM);
-            lv_label_set_text(u, "MIN");
-            lv_obj_set_pos(u, x0 + nsz.x + unit_gap, y0 + (fh - kt_digits_56.base_line) - (uh - kt_text_26.base_line));
-            lv_obj_add_event_cb(b, quick_tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k_quick_min[i]);
+            s_quick_num[i] = l;
+            s_quick_unit[i] = label(b, &kt_text_26, C_DIM);
+            lv_label_set_text(s_quick_unit[i], "MIN");
+            s_quick_shown[i] = 0;
+            quick_label(i);
+            lv_obj_add_event_cb(b, quick_tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         }
         lv_obj_t *bl;
         s_quick_back = button(s_root, 16, 364, W - 32, 70, &kt_text_34, &bl);
@@ -775,6 +842,22 @@ static void build(const app_view_t *v)
         press_tint(s_quick_back, lv_color_white(), 40);
         lv_label_set_text(bl, "BACK");
         lv_obj_add_event_cb(s_quick_back, quick_back_cb, LV_EVENT_CLICKED, NULL);
+
+        // Editing them (from Settings): the same tiles, RESET and DONE below.
+        const int32_t bw = (W - 32) / 2 - 5;
+        for (int i = 0; i < 2; i++) {
+            s_qedit_btn[i] = button(s_root, 16 + i * (bw + 10), 364, bw, 70, &kt_text_34, &s_qedit_lbl[i]);
+            lv_obj_set_style_radius(s_qedit_btn[i], 14, 0);
+            if (i == 0) {
+                style_outline(s_qedit_btn[i], s_qedit_lbl[i], C_OUTLINE, C_TEXT);
+                press_tint(s_qedit_btn[i], lv_color_white(), 40);
+            } else {
+                style_filled(s_qedit_btn[i], s_qedit_lbl[i], s_accent, 0x000000);
+                press_feedback(s_qedit_btn[i], lv_color_darken(lv_color_hex(s_accent), 50));
+            }
+            lv_label_set_text(s_qedit_lbl[i], i == 0 ? "RESET" : "DONE");
+            lv_obj_add_event_cb(s_qedit_btn[i], qedit_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        }
     }
 
     lv_obj_t *sl;
@@ -934,9 +1017,23 @@ static void build(const app_view_t *v)
     // Settings: one big row per setting; tap to toggle or cycle.
     s_set_info = label(s_root, &kt_text_22, C_HINT);
     lv_obj_align(s_set_info, LV_ALIGN_TOP_LEFT, 22, 56);
+    // The rows scroll under the info line; DONE stays put. A thin bar on the right says
+    // where in the list you are.
+    s_set_list = box(s_root);
+    lv_obj_set_pos(s_set_list, 0, SET_LIST_Y);
+    lv_obj_set_size(s_set_list, W, SET_LIST_H);
+    lv_obj_set_scrollable(s_set_list, true);
+    lv_obj_set_scroll_dir(s_set_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_set_list, LV_SCROLLBAR_MODE_ON);
+    lv_obj_set_style_width(s_set_list, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(s_set_list, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(s_set_list, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(s_set_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(s_set_list, lv_color_hex(C_OUTLINE), LV_PART_SCROLLBAR);
+    lv_obj_add_event_cb(s_set_list, set_list_scroll_cb, LV_EVENT_SCROLL, NULL);
     for (int i = 0; i < APP_SET_COUNT; i++) {
         lv_obj_t *l;
-        s_set_row[i] = button(s_root, 16, 88 + i * 58, W - 32, 50, &kt_text_26, &l);
+        s_set_row[i] = button(s_set_list, 16, i * SET_ROW_PITCH, W - 32, SET_ROW_H, &kt_text_26, &l);
         lv_obj_set_style_radius(s_set_row[i], 14, 0);
         press_feedback(s_set_row[i], lv_color_hex(0x343434));
         style_filled(s_set_row[i], l, C_CHIP, C_TEXT);
@@ -1240,15 +1337,38 @@ static void tide_rise_cb(void *o, int32_t v)
 }
 
 // QUICK SET: an outline in the puck's colour on the tile that matches the time set now.
+static void quick_outline(int32_t i)
+{
+    if (i == s_quick_sel) return;
+    s_quick_sel = i;
+    for (int k = 0; k < QUICK_COUNT; k++) lv_obj_set_style_border_width(s_quick_tile[k], k == i ? 3 : 0, 0);
+}
+
 static void quick_mark(int32_t value)
 {
     int32_t i = -1;
     for (int k = 0; k < QUICK_COUNT; k++) {
-        if (k_quick_min[k] * 60 == value) i = k;
+        if (i < 0 && app_quick_min(k) * 60 == value) i = k;
     }
-    if (i == s_quick_sel) return;
-    s_quick_sel = i;
-    for (int k = 0; k < QUICK_COUNT; k++) lv_obj_set_style_border_width(s_quick_tile[k], k == i ? 3 : 0, 0);
+    quick_outline(i);
+}
+
+// A tile's number with "MIN" after it on its baseline, the pair centred. Redrawn only when
+// its time changes (the editor, RESET).
+static void quick_label(int i)
+{
+    const int m = app_quick_min(i);
+    if (m == s_quick_shown[i]) return;
+    s_quick_shown[i] = m;
+    const int32_t tw = QUICK_TW, th = QUICK_TH, unit_gap = 6;
+    const int32_t fh = lv_font_get_line_height(&kt_digits_56), uh = lv_font_get_line_height(&kt_text_26);
+    lv_label_set_text_fmt(s_quick_num[i], "%d", m);
+    lv_point_t nsz, usz;
+    lv_text_get_size(&nsz, lv_label_get_text(s_quick_num[i]), &kt_digits_56, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&usz, "MIN", &kt_text_26, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const int32_t x0 = (tw - nsz.x - unit_gap - usz.x) / 2, y0 = (th - fh) / 2;
+    lv_obj_set_pos(s_quick_num[i], x0, y0);
+    lv_obj_set_pos(s_quick_unit[i], x0 + nsz.x + unit_gap, y0 + (fh - kt_digits_56.base_line) - (uh - kt_text_26.base_line));
 }
 
 // The drum follows the finger between values: the column of times moves with it by up to
@@ -1366,7 +1486,7 @@ static mode_t mode_for(const app_view_t *v)
 {
     if (v->screen_off && v->state != KT_STATE_ALARMING) return M_OFF;
     if (s_pick_open) return M_PICK;
-    if (v->settings_open) return M_SETTINGS;
+    if (v->settings_open) return s_qedit == QE_TILE ? M_QTILE : s_qedit == QE_GRID ? M_QEDIT : M_SETTINGS;
     if (s_quick_open) return M_QUICK;  // closed by ui_update() unless the ready screen would show
     if (v->dock_face) return M_DOCK;
     switch (v->state) {
@@ -1381,7 +1501,8 @@ static void enter_mode(mode_t m)
 {
     const bool ready = m == M_READY, run = m == M_RUN_LOCKED || m == M_RUN_LIVE, alarm = m == M_ALARM;
     const bool dock = m == M_DOCK, off = m == M_OFF, set = m == M_SETTINGS, pick = m == M_PICK;
-    const bool quick = m == M_QUICK;
+    const bool quick = m == M_QUICK, qedit = m == M_QEDIT, qtile = m == M_QTILE;
+    const bool wheel = pick || qtile;  // the minutes wheel: adding time, or a QUICK SET tile
 
     hold_reset();  // a half-held cancel never carries over to the next time the button shows
     s_repeat_until = lv_tick_get();
@@ -1433,18 +1554,22 @@ static void enter_mode(mode_t m)
     show(s_ghost_hi, ready);
     show(s_ghost_lo, ready);
     show(s_drum, ready);
-    show(s_digits, !dock && !off && !set && !pick && !quick);
-    for (int i = 0; i < QUICK_COUNT; i++) show(s_quick_tile[i], quick);
+    show(s_digits, !dock && !off && !set && !wheel && !quick && !qedit);
+    for (int i = 0; i < QUICK_COUNT; i++) show(s_quick_tile[i], quick || qedit);
     show(s_quick_back, quick);
-    show(s_pick_band, pick);
-    show(s_roller, pick);
-    show(s_pick_fade[0], pick);
-    show(s_pick_fade[1], pick);
-    show(s_pick_note, pick);
-    show(s_pick_btn[0], pick);
-    show(s_pick_btn[1], pick);
+    show(s_qedit_btn[0], qedit);
+    show(s_qedit_btn[1], qedit);
+    show(s_pick_band, wheel);
+    show(s_roller, wheel);
+    show(s_pick_fade[0], wheel);
+    show(s_pick_fade[1], wheel);
+    show(s_pick_note, wheel);
+    show(s_pick_btn[0], wheel);
+    show(s_pick_btn[1], wheel);
+    if (wheel) lv_label_set_text(s_pick_lbl[1], qtile ? "SAVE" : "ADD");
     show(s_set_info, set);
-    for (int i = 0; i < APP_SET_COUNT; i++) show(s_set_row[i], set);
+    show(s_set_list, set);
+    if (set && s_mode != M_QEDIT) lv_obj_scroll_to_y(s_set_list, 0, LV_ANIM_OFF);  // opened: from the top
     show(s_set_done, set);
     show(s_quick_btn, ready);
     show(s_start, ready);
@@ -1647,6 +1772,8 @@ void ui_create(const app_view_t *v)
     s_pick_open = false;
     s_quick_open = false;
     s_quick_roll = 0;
+    s_qedit = QE_OFF;
+    s_qedit_mark = -1;
     s_flooding = false;
     build(v);
     ui_update(v);
@@ -1680,6 +1807,9 @@ void ui_update(const app_view_t *v)
                          lv_display_get_inactive_time(NULL) >= QUICK_IDLE_MS)) {
         quick_close();
     }
+
+    if (!v->settings_open) s_qedit = QE_OFF;  // the editor lives inside Settings
+    for (int i = 0; i < QUICK_COUNT; i++) quick_label(i);
 
     const mode_t m = mode_for(v);
     if (m != s_mode) {
@@ -1828,14 +1958,29 @@ void ui_update(const app_view_t *v)
         hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
         break;
     }
+    case M_QEDIT: {
+        quick_outline(s_qedit_mark);
+        set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : "EDIT QUICK SET");
+        hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
+        break;
+    }
+    case M_QTILE:
     case M_PICK: {
-        set_text(s_hdr, 3, pick_alarm() ? "SNOOZE" : "ADD TIME");
-        hdr_color(s_accent);
         const int32_t row = pick_centre_row();
         if (row != s_pick_centre) {
             if (s_pick_centre >= 0) click_tick();  // a detent as each row crosses the band
             s_pick_centre = row;
         }
+        if (m == M_QTILE) {
+            snprintf(buf, sizeof buf, "TILE %d", s_qedit_tile + 1);
+            set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : buf);
+            hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
+            snprintf(buf, sizeof buf, "was %d min", app_quick_min(s_qedit_tile));
+            set_text(s_pick_note, 4, buf);
+            break;
+        }
+        set_text(s_hdr, 3, pick_alarm() ? "SNOOZE" : "ADD TIME");
+        hdr_color(s_accent);
         if (pick_alarm()) {
             snprintf(buf, sizeof buf, "alarm quiet while you choose");
         } else {
@@ -1858,7 +2003,8 @@ void ui_update(const app_view_t *v)
         s_wake_only = false;
     }
 
-    const bool banner = v->peer_id && !fault && !v->battery_empty && m != M_ALARM && m != M_SETTINGS && m != M_OFF;
+    const bool banner = v->peer_id && !fault && !v->battery_empty && m != M_ALARM && m != M_SETTINGS &&
+                        m != M_QEDIT && m != M_QTILE && m != M_OFF;
     show(s_banner, banner);
     if (banner) {
         if (v->peer_accent != s_banner_color) {

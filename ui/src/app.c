@@ -32,9 +32,24 @@ static bool s_hushed;              // the add-time picker is open over the alarm
 static uint32_t s_hush_since;      // lv tick of the last picker touch while hushed
 
 #define SETTINGS_KEY "settings"
-#define SETTINGS_VERSION 1
+#define SETTINGS_VERSION 2
 static app_settings_t s_set;
 static bool s_settings_open;
+
+// QUICK SET times: their own record, so changing them never resets the settings.
+#define QUICK_KEY "quick"
+#define QUICK_VERSION 1
+typedef struct {
+    uint8_t version;
+    uint8_t min[APP_QUICK_COUNT];  // ascending, 1..APP_QUICK_MAX_MIN
+    uint8_t reserved[3];
+} quick_t;
+static const uint8_t k_quick_default[APP_QUICK_COUNT] = {4, 8, 10, 15, 20, 30, 45, 60};
+static quick_t s_quick;
+
+// Screen brightness for LOW / MEDIUM / HIGH, as a share of each level in screen_policy().
+static const int k_bright_pct[3] = {45, 70, 100};
+#define BRIGHT_MIN_PCT 4  // the scaled dock face must stay readable
 
 typedef struct {
     bool active;
@@ -322,6 +337,10 @@ static void build_view(int64_t now)
     s_critical = critical;
     s_view.battery_empty = critical && lv_tick_get() - s_critical_since >= APP_CRITICAL_HOLD_MS;
     screen_t sc = screen_policy(now, s_view.power.vbus);
+    // The brightness setting scales every level but the alarm's (and the empty notice below).
+    if (sc.on && s_timer.state != KT_STATE_ALARMING && s_set.brightness < APP_BRIGHT_HIGH) {
+        sc.brightness = LV_MAX(BRIGHT_MIN_PCT, sc.brightness * k_bright_pct[s_set.brightness] / 100);
+    }
     if (s_view.battery_empty && !s_power_off_sent) {
         if (!sc.on) sc.wake_only = true;
         sc.on = true;
@@ -520,6 +539,24 @@ static void settings_apply(void)
     hal_peer_listen(s_set.peers);
 }
 
+static void quick_sort(void)
+{
+    for (int i = 1; i < APP_QUICK_COUNT; i++) {
+        for (int j = i; j > 0 && s_quick.min[j - 1] > s_quick.min[j]; j--) {
+            const uint8_t t = s_quick.min[j];
+            s_quick.min[j] = s_quick.min[j - 1];
+            s_quick.min[j - 1] = t;
+        }
+    }
+}
+
+static void quick_defaults(void)
+{
+    memset(&s_quick, 0, sizeof s_quick);
+    s_quick.version = QUICK_VERSION;
+    memcpy(s_quick.min, k_quick_default, sizeof s_quick.min);
+}
+
 static void settings_load(void)
 {
     const hal_puck_config_t *cfg = hal_puck_config();
@@ -530,21 +567,40 @@ static void settings_load(void)
         .volume = APP_VOL_NORMAL,
         .auto_rotate = cfg->auto_rotate,
         .peers = 1,
+        .brightness = APP_BRIGHT_HIGH,
     };
     app_settings_t saved;
-    if (hal_persist_load(SETTINGS_KEY, &saved, sizeof saved) && saved.version == SETTINGS_VERSION &&
-        saved.volume <= APP_VOL_LOUD) {
+    const bool loaded = hal_persist_load(SETTINGS_KEY, &saved, sizeof saved) && saved.volume <= APP_VOL_LOUD;
+    if (loaded && saved.version == 1) {
+        // Version 1 had no brightness (the byte was reserved, zero): keep the rest, full brightness.
+        s_set = saved;
+        s_set.version = SETTINGS_VERSION;
+        s_set.brightness = APP_BRIGHT_HIGH;
+    } else if (loaded && saved.version == SETTINGS_VERSION && saved.brightness <= APP_BRIGHT_HIGH) {
         s_set = saved;
     } else {
         s_set = defaults;
     }
+
+    quick_t q;
+    bool ok = hal_persist_load(QUICK_KEY, &q, sizeof q) && q.version == QUICK_VERSION;
+    for (int i = 0; ok && i < APP_QUICK_COUNT; i++) ok = q.min[i] >= 1 && q.min[i] <= APP_QUICK_MAX_MIN;
+    if (ok) {
+        s_quick = q;
+        quick_sort();
+    } else {
+        quick_defaults();
+    }
     settings_apply();
 }
 
+// Settings and QUICK SET times are saved together: one retry and one "not saved" state.
 static void settings_save(void)
 {
     s_settings_attempt = lv_tick_get();
-    s_settings_dirty = !hal_persist_save(SETTINGS_KEY, &s_set, sizeof s_set);
+    const bool set_ok = hal_persist_save(SETTINGS_KEY, &s_set, sizeof s_set);
+    const bool quick_ok = hal_persist_save(QUICK_KEY, &s_quick, sizeof s_quick);
+    s_settings_dirty = !(set_ok && quick_ok);
 }
 
 void app_settings_open(void)
@@ -568,6 +624,7 @@ void app_settings_cycle(app_setting_t which)
     case APP_SET_FLIP: s_set.flip_gesture = !s_set.flip_gesture; break;
     case APP_SET_AUTO_ROTATE: s_set.auto_rotate = !s_set.auto_rotate; break;
     case APP_SET_PEERS: s_set.peers = !s_set.peers; break;
+    case APP_SET_BRIGHTNESS: s_set.brightness = (uint8_t)((s_set.brightness + 1) % 3); break;  // shows at once
     case APP_SET_VOLUME:
         s_set.volume = (uint8_t)((s_set.volume + 1) % 3);
         play_chime(75, 1);  // preview at a typical alarm level
@@ -581,14 +638,25 @@ void app_settings_cycle(app_setting_t which)
 
 const char *app_setting_label(app_setting_t which)
 {
-    static const char *k[APP_SET_COUNT] = {"24-HOUR CLOCK", "ALARM VOLUME", "FLIP TO PAUSE", "ROTATE SCREEN", "HEAR OTHER PUCKS"};
-    return which < APP_SET_COUNT ? k[which] : "";
+    switch (which) {
+    case APP_SET_VOLUME: return "ALARM VOLUME";
+    case APP_SET_BRIGHTNESS: return "BRIGHTNESS";
+    case APP_SET_QUICK: return "QUICK SET TIMES";
+    case APP_SET_CLOCK_24H: return "24-HOUR CLOCK";
+    case APP_SET_FLIP: return "FLIP TO PAUSE";
+    case APP_SET_AUTO_ROTATE: return "ROTATE SCREEN";
+    case APP_SET_PEERS: return "HEAR OTHER PUCKS";
+    default: return "";
+    }
 }
 
 const char *app_setting_value(app_setting_t which)
 {
     static const char *vol[3] = {"SOFT", "NORMAL", "LOUD"};
+    static const char *bright[3] = {"LOW", "MEDIUM", "HIGH"};
     switch (which) {
+    case APP_SET_BRIGHTNESS: return bright[s_set.brightness < 3 ? s_set.brightness : 2];
+    case APP_SET_QUICK: return LV_SYMBOL_RIGHT;
     case APP_SET_CLOCK_24H: return s_set.clock_24h ? "ON" : "OFF";
     case APP_SET_FLIP: return s_set.flip_gesture ? "ON" : "OFF";
     case APP_SET_AUTO_ROTATE: return s_set.auto_rotate ? "ON" : "OFF";
@@ -663,6 +731,11 @@ void app_wake(void)
     refresh(now);
 }
 
+void app_touch(void)
+{
+    interacted(hal_now_ms());
+}
+
 void app_picker_touch(void)
 {
     const int64_t now = hal_now_ms();
@@ -688,4 +761,41 @@ void app_start_ready(void)
 const kt_timer_t *app_timer(void)
 {
     return &s_timer;
+}
+
+// ---- QUICK SET times --------------------------------------------------------------
+
+int app_quick_min(int index)
+{
+    return index >= 0 && index < APP_QUICK_COUNT ? s_quick.min[index] : 0;
+}
+
+int app_quick_set(int index, int minutes)
+{
+    if (index < 0 || index >= APP_QUICK_COUNT) return index;
+    s_quick.min[index] = (uint8_t)LV_CLAMP(1, minutes, APP_QUICK_MAX_MIN);
+    // Bubble the changed tile into place; equal times stay where they are.
+    int i = index;
+    while (i > 0 && s_quick.min[i - 1] > s_quick.min[i]) {
+        const uint8_t t = s_quick.min[i - 1];
+        s_quick.min[i - 1] = s_quick.min[i];
+        s_quick.min[i] = t;
+        i--;
+    }
+    while (i < APP_QUICK_COUNT - 1 && s_quick.min[i + 1] < s_quick.min[i]) {
+        const uint8_t t = s_quick.min[i + 1];
+        s_quick.min[i + 1] = s_quick.min[i];
+        s_quick.min[i] = t;
+        i++;
+    }
+    settings_save();
+    app_wake();
+    return i;
+}
+
+void app_quick_reset(void)
+{
+    quick_defaults();
+    settings_save();
+    app_wake();
 }

@@ -220,6 +220,11 @@ From the [UX review](ui.md#ux-review).
       them apart from the next room? Is the speaker loud and clean enough at LOUD?
 - [ ] BOOT long press on the ready screen opens settings. Each row toggles; ALARM VOLUME plays
       a preview. Settings stay after unplugging.
+- [ ] Settings list scrolls with a wet finger without toggling the row under it; HEAR OTHER
+      PUCKS is reachable. BRIGHTNESS LOW / MEDIUM / HIGH visibly dims at once; LOW is still
+      readable on the dock face in a bright kitchen; the alarm is full brightness on LOW.
+- [ ] QUICK SET TIMES: change a tile (e.g. 4 -> 13 MIN) and SAVE; it sorts into place.
+      QUICK SET on the ready screen shows it and sets it. Survives unplugging. RESET restores 4..60.
 - [ ] FLIP TO PAUSE on: put a running puck face down for a second: it pauses. Face down while
       it alarms: it dismisses. A quick tumble does nothing.
 - [ ] Alarm sync: two pucks, one on the dock. Let the other one's alarm go off (on the dock
