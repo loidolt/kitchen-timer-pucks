@@ -85,7 +85,7 @@ eng.append(" ".join(ticks))
 guide = [rrect(0, 0, W, H, R)]
 for x in bx:
     for y in by:
-        guide.append(rrect(x, y, pw, ph, 6.9))
+        guide.append(rrect(x, y, pw, ph, 9.4))
 for sx_, sy_ in [(1, 1), (-1, 1), (1, -1), (-1, -1)]:
     guide.append(f'<circle cx="{sx_ * (W / 2 - scr_in):.3f}" cy="{-sy_ * (H / 2 - scr_in):.3f}" r="3.3"/>')
 for x, y in [(bx[0] - 5, top_y), (bx[1] - 5, top_y), (bx[0] - 5, bot_y), (bx[1] - 5, bot_y)]:
