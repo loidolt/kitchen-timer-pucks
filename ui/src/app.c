@@ -35,6 +35,7 @@ static uint32_t s_hush_since;      // lv tick of the last picker touch while hus
 #define SETTINGS_VERSION 2
 static app_settings_t s_set;
 static bool s_settings_open;
+static bool s_update_open;  // Settings > FIRMWARE UPDATE, inside Settings
 
 // QUICK SET times: their own record, so changing them never resets the settings.
 #define QUICK_KEY "quick"
@@ -316,6 +317,8 @@ static void build_view(int64_t now)
     s_view.settings_open = s_settings_open;
     s_view.save_failed = s_timer_dirty || s_settings_dirty;
     s_view.settings = s_set;
+    s_view.update_open = s_update_open;
+    hal_update_get(&s_view.update);
     s_view.time_valid = hal_time_valid();
     s_view.missed_valid = s_timer.missed_ms != 0 && is_ready_state(s_timer.state) && hal_time_valid();
     if (s_view.missed_valid) hal_local_hm(s_timer.missed_ms, &s_view.missed_hour, &s_view.missed_min);
@@ -368,6 +371,26 @@ static void interacted(int64_t now)
 
 static void settings_save(void);
 
+static bool update_busy(void)
+{
+    hal_update_status_t st;
+    hal_update_get(&st);
+    return st.phase == HAL_UPDATE_RECEIVING || st.phase == HAL_UPDATE_RESTARTING;
+}
+
+// Leave Settings (and the update page with it). False while an update is being written.
+static bool close_settings(void)
+{
+    if (s_update_open) {
+        if (update_busy()) return false;
+        hal_update_stop();
+        s_update_open = false;
+    }
+    s_settings_open = false;
+    if (s_settings_dirty) settings_save();
+    return true;
+}
+
 static void handle_input(const hal_input_t *in, int64_t now)
 {
     const bool asleep = !s_display_on || s_view.dock_face || s_view.wake_only;
@@ -380,8 +403,7 @@ static void handle_input(const hal_input_t *in, int64_t now)
         // Any button closes settings; nothing else happens.
         if (in->type == HAL_IN_PWR_SHORT || in->type == HAL_IN_PWR_LONG || in->type == HAL_IN_BOOT_SHORT ||
             in->type == HAL_IN_BOOT_LONG) {
-            s_settings_open = false;
-            if (s_settings_dirty) settings_save();
+            close_settings();
             interacted(now);
             return;
         }
@@ -500,13 +522,13 @@ static void tick_cb(lv_timer_t *t)
         hal_peer_announce(true);  // repeated so pucks that dock later still hear it
         s_next_announce_ms = now + ANNOUNCE_EVERY_MS;
     }
-    if (s_settings_open && (now - s_last_interaction_ms > APP_SETTINGS_CLOSE_AFTER_MS || !is_ready_state(s_timer.state))) {
-        s_settings_open = false;
-        if (s_settings_dirty) settings_save();
-    }
+    const int64_t settings_for = s_update_open ? APP_UPDATE_CLOSE_AFTER_MS : APP_SETTINGS_CLOSE_AFTER_MS;
+    if (s_update_open && update_busy()) interacted(now);  // an upload in progress is not idleness
+    if (s_settings_open && (now - s_last_interaction_ms > settings_for || !is_ready_state(s_timer.state))) close_settings();
 
     const bool interacting = now - s_last_interaction_ms < INTERACTION_ACTIVE_MS;
-    if (s_timer.state == KT_STATE_ALARMING || interacting) hal_set_activity(HAL_ACT_ACTIVE);
+    // The update page keeps the puck fully awake: light sleep would stall Wi-Fi and the upload.
+    if (s_timer.state == KT_STATE_ALARMING || interacting || s_update_open) hal_set_activity(HAL_ACT_ACTIVE);
     else if (s_timer.state == KT_STATE_RUNNING) hal_set_activity(HAL_ACT_RUNNING);
     else hal_set_activity(HAL_ACT_IDLE);
 
@@ -612,8 +634,23 @@ void app_settings_open(void)
 
 void app_settings_close(void)
 {
-    s_settings_open = false;
-    if (s_settings_dirty) settings_save();
+    close_settings();
+    app_wake();
+}
+
+void app_update_open(void)
+{
+    if (!s_settings_open) return;
+    s_update_open = true;
+    hal_update_start();  // on failure the status says why; the page shows it
+    app_wake();
+}
+
+void app_update_close(void)
+{
+    if (s_update_open && update_busy()) return;
+    hal_update_stop();
+    s_update_open = false;
     app_wake();
 }
 
@@ -646,6 +683,7 @@ const char *app_setting_label(app_setting_t which)
     case APP_SET_FLIP: return "FLIP TO PAUSE";
     case APP_SET_AUTO_ROTATE: return "ROTATE SCREEN";
     case APP_SET_PEERS: return "HEAR OTHER PUCKS";
+    case APP_SET_UPDATE: return "FIRMWARE UPDATE";
     default: return "";
     }
 }
@@ -656,7 +694,8 @@ const char *app_setting_value(app_setting_t which)
     static const char *bright[3] = {"LOW", "MEDIUM", "HIGH"};
     switch (which) {
     case APP_SET_BRIGHTNESS: return bright[s_set.brightness < 3 ? s_set.brightness : 2];
-    case APP_SET_QUICK: return LV_SYMBOL_RIGHT;
+    case APP_SET_QUICK:
+    case APP_SET_UPDATE: return LV_SYMBOL_RIGHT;
     case APP_SET_CLOCK_24H: return s_set.clock_24h ? "ON" : "OFF";
     case APP_SET_FLIP: return s_set.flip_gesture ? "ON" : "OFF";
     case APP_SET_AUTO_ROTATE: return s_set.auto_rotate ? "ON" : "OFF";
@@ -688,6 +727,7 @@ void app_init(void)
     s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
     s_last_save_ms = now;
     s_settings_open = false;
+    s_update_open = false;
     s_critical = false;
     s_hushed = false;
     memset(s_peer, 0, sizeof s_peer);

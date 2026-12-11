@@ -78,7 +78,7 @@ static void battery_step(int64_t dt_ms)
 
 // ---- sim control ------------------------------------------------------------------
 
-static const uint32_t k_accents[4] = {0xFF9F1C, 0x2EC4B6, 0xE71D73, 0x7B61FF};
+static const uint32_t k_accents[4] = {0xFF6A12, 0x8BD5EE, 0xAE96D4, 0x3F8E43};
 
 void sim_init(const sim_options_t *opt, lv_display_t *disp)
 {
@@ -494,6 +494,40 @@ void hal_set_auto_rotate(bool on)
         s_rot180 = false;
         if (s_disp) lv_display_set_rotation(s_disp, LV_DISPLAY_ROTATION_0);
     }
+}
+
+// ---- HAL: firmware update ---------------------------------------------------------
+// No network: joins after a moment and waits forever, so the page can be looked at.
+
+static hal_update_status_t s_update;
+static int64_t s_update_since_ms;
+
+bool hal_update_start(void)
+{
+    if (s_update.phase != HAL_UPDATE_OFF) return true;
+    memset(&s_update, 0, sizeof s_update);
+    s_update.phase = HAL_UPDATE_JOINING;
+    snprintf(s_update.code, sizeof s_update.code, "%04d", rand() % 10000);
+    snprintf(s_update.version, sizeof s_update.version, "sim");
+    s_update_since_ms = s_virtual_ms;
+    printf("[sim] firmware update: joining Wi-Fi, code %s\n", s_update.code);
+    return true;
+}
+
+void hal_update_stop(void)
+{
+    if (s_update.phase == HAL_UPDATE_RECEIVING || s_update.phase == HAL_UPDATE_RESTARTING) return;
+    if (s_update.phase != HAL_UPDATE_OFF) printf("[sim] firmware update: stopped\n");
+    memset(&s_update, 0, sizeof s_update);
+}
+
+void hal_update_get(hal_update_status_t *out)
+{
+    if (s_update.phase == HAL_UPDATE_JOINING && s_virtual_ms - s_update_since_ms >= 1500) {
+        s_update.phase = HAL_UPDATE_WAITING;
+        snprintf(s_update.address, sizeof s_update.address, "192.168.1.42");
+    }
+    *out = s_update;
 }
 
 // ---- HAL: identity ----------------------------------------------------------------

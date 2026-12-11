@@ -89,6 +89,7 @@ typedef enum {
     M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS, M_PICK, M_QUICK,
     M_QEDIT,  // Settings > QUICK SET TIMES: the tiles, a tap edits one
     M_QTILE,  // ...editing one: the minutes wheel, CANCEL / SAVE
+    M_UPDATE, // Settings > FIRMWARE UPDATE: where to upload, the code, progress
 } mode_t;
 
 static lv_obj_t *s_root, *s_tide, *s_id, *s_hdr, *s_ghost_hi, *s_digits, *s_ghost_lo, *s_drum;
@@ -114,6 +115,11 @@ static lv_obj_t *s_dock_num, *s_dock_batt, *s_dock_tide, *s_shield;
 static int32_t s_dock_level = H;  // dock face: y of the charge line (H: none)
 static lv_obj_t *s_set_info, *s_set_list, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
 static lv_obj_t *s_banner, *s_banner_lbl;
+// FIRMWARE UPDATE page: the address to open, the code the page asks for, progress, BACK.
+static lv_obj_t *s_upd_hint, *s_upd_addr, *s_upd_cap, *s_upd_code, *s_upd_bar, *s_upd_fill, *s_upd_msg, *s_upd_ver;
+static lv_obj_t *s_upd_back;
+static uint32_t s_upd_msg_color = 0xFFFFFFFFu;  // NO_COLOR: not written yet
+static int32_t s_upd_fill_w = -1;
 static lv_obj_t *s_pause_line, *s_resume_hint;  // paused: the frozen tide line, "resume now, ready at"
 static int32_t s_hold_w;  // how far the fill has crossed the button, 0..HOLD_W
 // Pause <-> run transition. Each value is where its animation is now, so a quick PWR
@@ -172,7 +178,8 @@ static int32_t s_drum_last_y, s_drum_travel;  // travel in px x4 (gain)
 static uint32_t s_drum_last_ms;
 static int32_t s_shield_y0;
 static bool s_shield_tracking;
-static char s_cache[6 + APP_SET_COUNT][48];
+static char s_cache[6 + APP_SET_COUNT + 5][48];
+#define UPD_SLOT (6 + APP_SET_COUNT)  // the update page's five texts
 #define CACHE_SLOTS (sizeof s_cache / sizeof s_cache[0])
 // Last colours written by ui_update(). LVGL repaints an object on every style write, even
 // when the value is unchanged, so anything set per tick goes through these.
@@ -578,6 +585,11 @@ static void dismiss_cb(lv_event_t *e)
 static void setting_cb(lv_event_t *e)
 {
     const app_setting_t which = (app_setting_t)(intptr_t)lv_event_get_user_data(e);
+    if (which == APP_SET_UPDATE) {
+        app_update_open();
+        guard_repeat();  // BACK sits where DONE was
+        return;
+    }
     if (which != APP_SET_QUICK) {
         app_settings_cycle(which);
         return;
@@ -616,6 +628,13 @@ static void qedit_btn_cb(lv_event_t *e)
         s_qedit_mark = -1;
         app_quick_reset();
     }
+    guard_repeat();
+}
+
+static void update_back_cb(lv_event_t *e)
+{
+    (void)e;
+    app_update_close();  // refused while an upload is written; BACK is hidden then anyway
     guard_repeat();
 }
 
@@ -1050,6 +1069,47 @@ static void build(const app_view_t *v)
     style_filled(s_set_done, dl, s_accent, 0x000000);
     lv_label_set_text(dl, "DONE");
     lv_obj_add_event_cb(s_set_done, settings_done_cb, LV_EVENT_CLICKED, NULL);
+
+    // FIRMWARE UPDATE: left-aligned like the Settings info line.
+    s_upd_hint = label(s_root, &kt_text_22, C_HINT);
+    lv_obj_set_width(s_upd_hint, W - 44);
+    lv_label_set_long_mode(s_upd_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(s_upd_hint, 22, 58);
+    s_upd_addr = label(s_root, &kt_text_34, C_TEXT);
+    lv_obj_set_width(s_upd_addr, W - 44);
+    lv_label_set_long_mode(s_upd_addr, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_upd_addr, 22, 112);
+    s_upd_cap = label(s_root, &kt_text_22, C_HINT);
+    lv_obj_set_pos(s_upd_cap, 22, 172);
+    lv_label_set_text(s_upd_cap, "CODE");
+    s_upd_code = label(s_root, &kt_digits_56, s_accent);
+    lv_obj_set_pos(s_upd_code, 22, 196);
+    s_upd_bar = box(s_root);
+    lv_obj_set_pos(s_upd_bar, 22, 276);
+    lv_obj_set_size(s_upd_bar, W - 44, 10);
+    lv_obj_set_style_radius(s_upd_bar, 5, 0);
+    lv_obj_set_style_bg_opa(s_upd_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_upd_bar, lv_color_hex(C_CHIP), 0);
+    s_upd_fill = box(s_upd_bar);
+    lv_obj_set_size(s_upd_fill, 0, 10);
+    lv_obj_set_style_radius(s_upd_fill, 5, 0);
+    lv_obj_set_style_bg_opa(s_upd_fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_upd_fill, lv_color_hex(s_accent), 0);
+    s_upd_msg = label(s_root, &kt_text_26, C_TEXT);
+    lv_obj_set_width(s_upd_msg, W - 44);
+    lv_label_set_long_mode(s_upd_msg, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(s_upd_msg, 22, 296);
+    s_upd_ver = label(s_root, &kt_text_22, C_HINT);
+    lv_obj_set_width(s_upd_ver, W - 44);
+    lv_label_set_long_mode(s_upd_ver, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_upd_ver, 22, 350);
+    lv_obj_t *ul;
+    s_upd_back = button(s_root, 16, 386, W - 32, 50, &kt_text_34, &ul);
+    lv_obj_set_style_radius(s_upd_back, 14, 0);
+    press_feedback(s_upd_back, lv_color_hex(0x343434));
+    style_outline(s_upd_back, ul, C_OUTLINE, C_TEXT);
+    lv_label_set_text(ul, "BACK");
+    lv_obj_add_event_cb(s_upd_back, update_back_cb, LV_EVENT_CLICKED, NULL);
 
     // Another puck's alarm: a pill in that puck's colour, in place of the header, so it
     // never covers this puck's time.
@@ -1486,6 +1546,7 @@ static mode_t mode_for(const app_view_t *v)
 {
     if (v->screen_off && v->state != KT_STATE_ALARMING) return M_OFF;
     if (s_pick_open) return M_PICK;
+    if (v->settings_open && v->update_open) return M_UPDATE;
     if (v->settings_open) return s_qedit == QE_TILE ? M_QTILE : s_qedit == QE_GRID ? M_QEDIT : M_SETTINGS;
     if (s_quick_open) return M_QUICK;  // closed by ui_update() unless the ready screen would show
     if (v->dock_face) return M_DOCK;
@@ -1501,7 +1562,7 @@ static void enter_mode(mode_t m)
 {
     const bool ready = m == M_READY, run = m == M_RUN_LOCKED || m == M_RUN_LIVE, alarm = m == M_ALARM;
     const bool dock = m == M_DOCK, off = m == M_OFF, set = m == M_SETTINGS, pick = m == M_PICK;
-    const bool quick = m == M_QUICK, qedit = m == M_QEDIT, qtile = m == M_QTILE;
+    const bool quick = m == M_QUICK, qedit = m == M_QEDIT, qtile = m == M_QTILE, upd = m == M_UPDATE;
     const bool wheel = pick || qtile;  // the minutes wheel: adding time, or a QUICK SET tile
 
     hold_reset();  // a half-held cancel never carries over to the next time the button shows
@@ -1554,7 +1615,7 @@ static void enter_mode(mode_t m)
     show(s_ghost_hi, ready);
     show(s_ghost_lo, ready);
     show(s_drum, ready);
-    show(s_digits, !dock && !off && !set && !wheel && !quick && !qedit);
+    show(s_digits, !dock && !off && !set && !wheel && !quick && !qedit && !upd);
     for (int i = 0; i < QUICK_COUNT; i++) show(s_quick_tile[i], quick || qedit);
     show(s_quick_back, quick);
     show(s_qedit_btn[0], qedit);
@@ -1569,7 +1630,15 @@ static void enter_mode(mode_t m)
     if (wheel) lv_label_set_text(s_pick_lbl[1], qtile ? "SAVE" : "ADD");
     show(s_set_info, set);
     show(s_set_list, set);
-    if (set && s_mode != M_QEDIT) lv_obj_scroll_to_y(s_set_list, 0, LV_ANIM_OFF);  // opened: from the top
+    show(s_upd_hint, upd);
+    show(s_upd_addr, upd);
+    show(s_upd_cap, upd);
+    show(s_upd_code, upd);
+    show(s_upd_bar, upd);
+    show(s_upd_msg, upd);
+    show(s_upd_ver, upd);
+    show(s_upd_back, upd);
+    if (set && s_mode != M_QEDIT && s_mode != M_UPDATE) lv_obj_scroll_to_y(s_set_list, 0, LV_ANIM_OFF);  // opened: from the top
     show(s_set_done, set);
     show(s_quick_btn, ready);
     show(s_start, ready);
@@ -1667,7 +1736,8 @@ static void enter_mode(mode_t m)
         fade_in(s_hdr);  // "PAUSED" / "ready at ..." comes with the new state
     }
     for (size_t i = 0; i < CACHE_SLOTS; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
-    s_hdr_color = s_banner_color = NO_COLOR;
+    s_hdr_color = s_banner_color = s_upd_msg_color = NO_COLOR;
+    s_upd_fill_w = -1;
     s_blink = -1;
     if (starting) {
         s_tide_h = 0;  // the first ui_update gives the real height; until then, nothing
@@ -1958,6 +2028,47 @@ void ui_update(const app_view_t *v)
         hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
         break;
     }
+    case M_UPDATE: {
+        const hal_update_status_t *u = &v->update;
+        const bool up = u->phase == HAL_UPDATE_WAITING || u->phase == HAL_UPDATE_RECEIVING ||
+                        (u->phase == HAL_UPDATE_FAILED && u->address[0]);
+        set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : "FIRMWARE UPDATE");
+        hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
+        set_text(s_upd_hint, UPD_SLOT, up ? "ON A PHONE OR LAPTOP\nON THE SAME WI-FI, OPEN" : "");
+        if (up) snprintf(buf, sizeof buf, "http://%s", u->address);
+        else buf[0] = 0;
+        set_text(s_upd_addr, UPD_SLOT + 1, buf);
+        show(s_upd_cap, up);
+        set_text(s_upd_code, UPD_SLOT + 2, up ? u->code : "");
+        const bool recv = u->phase == HAL_UPDATE_RECEIVING || u->phase == HAL_UPDATE_RESTARTING;
+        show(s_upd_bar, recv);
+        const int32_t fill_w = recv ? (W - 44) * u->percent / 100 : 0;
+        if (fill_w != s_upd_fill_w) {
+            s_upd_fill_w = fill_w;
+            lv_obj_set_width(s_upd_fill, fill_w);
+        }
+        uint32_t msg_color = C_TEXT;
+        switch (u->phase) {
+        case HAL_UPDATE_JOINING: snprintf(buf, sizeof buf, "JOINING WI-FI..."); break;
+        case HAL_UPDATE_WAITING: snprintf(buf, sizeof buf, "WAITING FOR THE FILE"); break;
+        case HAL_UPDATE_RECEIVING: snprintf(buf, sizeof buf, "RECEIVING %d %%", u->percent); break;
+        case HAL_UPDATE_RESTARTING: snprintf(buf, sizeof buf, "DONE. RESTARTING..."); break;
+        case HAL_UPDATE_FAILED:
+            snprintf(buf, sizeof buf, "%s", u->message);
+            msg_color = C_WARN;
+            break;
+        default: buf[0] = 0; break;
+        }
+        set_text(s_upd_msg, UPD_SLOT + 3, buf);
+        if (msg_color != s_upd_msg_color) {
+            s_upd_msg_color = msg_color;
+            lv_obj_set_style_text_color(s_upd_msg, lv_color_hex(msg_color), 0);
+        }
+        snprintf(buf, sizeof buf, "NOW %s", u->version);
+        set_text(s_upd_ver, UPD_SLOT + 4, buf);
+        show(s_upd_back, !recv);  // an upload in progress cannot be left
+        break;
+    }
     case M_QEDIT: {
         quick_outline(s_qedit_mark);
         set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : "EDIT QUICK SET");
@@ -2004,7 +2115,7 @@ void ui_update(const app_view_t *v)
     }
 
     const bool banner = v->peer_id && !fault && !v->battery_empty && m != M_ALARM && m != M_SETTINGS &&
-                        m != M_QEDIT && m != M_QTILE && m != M_OFF;
+                        m != M_QEDIT && m != M_QTILE && m != M_UPDATE && m != M_OFF;
     show(s_banner, banner);
     if (banner) {
         if (v->peer_accent != s_banner_color) {

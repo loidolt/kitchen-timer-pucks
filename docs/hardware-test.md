@@ -98,7 +98,7 @@ No hardware needed. Covered by the host tests.
 
 ## Phase 2: timer app (`firmware/app`), after Phase 0 passes
 
-- [ ] Boots to the ready screen: amber `1`, `5:00`, QUICK SET, START. Text crisp, nothing cut off
+- [ ] Boots to the ready screen: orange `1`, `5:00`, QUICK SET, START. Text crisp, nothing cut off
       at the edges.
 - [ ] Swipe the digits up: the time grows one step per ~1 cm, with a faint click, and the
       column of times follows the finger smoothly. Swipe down:
@@ -124,7 +124,7 @@ No hardware needed. Covered by the host tests.
 - [ ] 20 quick PWR taps on the ready screen after leaving it alone for a minute: every tap
       counts (start / pause / resume ...).
 - [ ] Let it run out: a line rises from the bottom and fills the screen (smooth, no tearing?), then the
-      screen is amber and swells darker and back; chimes get louder over 90 s.
+      screen is orange and swells darker and back; chimes get louder over 90 s.
       +5 MIN snoozes, DISMISS or PWR stops it. DISMISS: the line drops away to the ready screen; +5 MIN: the colour sinks into the tide.
       MORE stops the chime while the picker is open;
       CANCEL brings it straight back. Is the first, gentle chime audible from
@@ -211,6 +211,17 @@ From the [UX review](ui.md#ux-review).
 - [ ] Optional current measurements B.1–B.5 from [Power and time](power.md#b-current-optional-needs-a-multimeter).
 - [ ] Idle off the dock for 45 min: the puck switches itself off. PWR turns it back on.
       Does putting it on the dock also turn it on?
+- [ ] Firmware update over Wi-Fi ([Update over Wi-Fi](getting-started.md#update-over-wi-fi)):
+      Settings > FIRMWARE UPDATE shows an address and code within about 15 s. The page loads in a
+      browser. A wrong code is refused; three wrong codes change the code on screen.
+- [ ] Upload `build/puck.bin` from a change you can see (for example a bumped version). The bar
+      fills, the puck restarts, and after 20 s the monitor logs `new firmware confirmed`. Settings,
+      QUICK SET times and provisioning are unchanged.
+- [ ] Upload `firmware/bringup/build/bringup.bin`: refused as the wrong project. Upload a
+      truncated file (`head -c 500000 build/puck.bin > /tmp/half.bin`): refused, the puck keeps
+      running the old firmware.
+- [ ] Rollback: upload, then press reset within 20 s of the restart. The puck comes back on the
+      previous firmware (monitor: `running ... from ota_0` or `ota_1`, the one before).
 - [ ] Enable ROTATE SCREEN in Settings. Turn the puck upside down and test all four touch corners
       before and after panel sleep. The provisioned `auto_rotate` default applies until local settings are saved.
 

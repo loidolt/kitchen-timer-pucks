@@ -131,6 +131,37 @@ const hal_puck_config_t *hal_puck_config(void);
 
 void hal_set_auto_rotate(bool on);
 
+// ---- Firmware update (Settings > FIRMWARE UPDATE) ---------------------------------
+// The puck joins Wi-Fi and serves a one-page upload form. The page asks for the code shown
+// on screen. The upload goes into the app slot not running; once it is written and checked
+// the puck restarts into it. The new firmware runs on trial: if it does not confirm itself
+// (about 20 s after boot) the bootloader goes back to the old one.
+
+typedef enum {
+    HAL_UPDATE_OFF = 0,
+    HAL_UPDATE_JOINING,     // connecting to Wi-Fi
+    HAL_UPDATE_WAITING,     // page up at http://<address>/, waiting for an upload
+    HAL_UPDATE_RECEIVING,   // writing the upload, `percent` done
+    HAL_UPDATE_RESTARTING,  // written and checked: the puck restarts in a moment
+    HAL_UPDATE_FAILED,      // `message` says why; stop and start again to retry
+} hal_update_phase_t;
+
+typedef struct {
+    hal_update_phase_t phase;
+    int percent;         // RECEIVING: 0..100
+    char address[24];    // WAITING and later: the puck's IP address
+    char code[8];        // digits the upload page asks for (new on every start)
+    char version[32];    // firmware running now
+    char message[40];    // FAILED: why, in capitals for the screen; else a short note or ""
+} hal_update_status_t;
+
+// Start joining Wi-Fi and serving the page. False if it cannot even start (no Wi-Fi
+// provisioned); the status then says why.
+bool hal_update_start(void);
+// Stop serving and leave Wi-Fi. Does nothing while RECEIVING or RESTARTING.
+void hal_update_stop(void);
+void hal_update_get(hal_update_status_t *out);
+
 // ---- Other pucks (phase 2 alarm sync, never needed for core function) -------------
 
 typedef struct {

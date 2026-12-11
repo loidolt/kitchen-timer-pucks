@@ -92,7 +92,7 @@ Every bay position follows `pw`, `ph`, `gap_x`, `gap_y` and the margins (`m_side
 ## Printing
 
 - **Front plate:** print it face up. The puck pockets are on top. Everything else (pogo recesses, magnet holes, wire channels, USB-C pocket, insert holes) opens from the bed side, so no supports are needed. The widest bridge is the 12 mm ceiling of the USB-C pocket.
-- **Accent dots:** with an AMS, assign the dot parts the puck accent colours: 01 orange `#FF9F1C`, 02 teal `#2EC4B6`, 03 pink `#E71D73`, 04 purple `#7B61FF`. Without one, print the dots separately and glue them in, or paint them.
+- **Accent dots:** with an AMS, assign the dot parts the puck accent colours: 01 orange `#FF6A12`, 02 cyan `#8BD5EE`, 03 lilac `#AE96D4` (Bambu PLA Matte Lilac Purple 11700), 04 green `#3F8E43`. These match the back-cover filaments. Without one, print the dots separately and glue them in, or paint them.
 - **Lid:** print it in white, fridge side down. Together with the grey plate it gives a two-tone look. The 4 corner insert bosses point up, and the fridge side has no holes.
 
 ## Laser marking (xTool P3)

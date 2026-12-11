@@ -187,12 +187,15 @@ switching itself off. Needs a valid clock.
 | FLIP TO PAUSE | ON / OFF | face down for 0.7 s: pauses a run, dismisses an alarm |
 | ROTATE SCREEN | ON / OFF | flips the screen when held upside down (verify on hardware) |
 | HEAR OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
+| FIRMWARE UPDATE | › | joins Wi-Fi and shows the address to open and a 4-digit code: see [Update over Wi-Fi](getting-started.md#update-over-wi-fi) |
 
 A failed timer or settings write shows CHANGES NOT SAVED. The puck retries every five seconds.
 A normal idle shutdown waits for a successful save. Critical battery shutdown still takes priority.
 
 Settings close after 30 s without a touch (scrolling and the wheel count), or on any button;
-the QUICK SET editor closes with them, unsaved tile changes dropped. Settings saved by
+the QUICK SET editor closes with them, unsaved tile changes dropped. The FIRMWARE UPDATE page
+waits 10 min instead, keeps the puck fully awake while open, and cannot be left (BACK hidden,
+buttons ignored) while an upload is being written. Settings saved by
 older firmware (version 1) keep their values and start at HIGH brightness.
 When the battery gauge has no reading, the information line shows the puck and clock status.
 

@@ -39,7 +39,7 @@ Never `save` over the repo files unless you changed the design on purpose. Keep 
 
 - **Overall look:** teenage-engineering-style flat slabs. Crisp R4 plan corners, a 0.6 mm chamfer on visible edges, and no ornamental cutouts (the finger scoops were rejected).
 - **Screws:** four visible countersunk face screws on the dock.
-- **Colour:** a grey plate with a white 3 mm lid band. Each bay has a dot in its puck's accent colour: 01 `#FF9F1C`, 02 `#2EC4B6`, 03 `#E71D73`, 04 `#7B61FF`.
+- **Colour:** a grey plate with a white 3 mm lid band. Each bay has a dot in its puck's accent colour: 01 `#FF6A12`, 02 `#8BD5EE`, 03 `#AE96D4`, 04 `#3F8E43`.
 - **Markings:** laser-engraved from the SVG, never as modeled text. Labels use Barlow Condensed (the puck UI font).
 - **Look changes:** offer 2-4 options first (multi-select, recommended first). Fix clear bugs directly and say so.
 
