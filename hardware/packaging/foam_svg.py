@@ -1,13 +1,19 @@
 """Make the 1:1 laser cut files for the gift box's 5 mm EVA foam insert.
 
-The box holds the fridge dock with all four pucks docked on it. Four layers:
+The box ships the fridge dock with all four pucks docked on it. Two layers
+in the base and two in the lid. In each pair, the layer against the wood
+covers the whole surface and the layer above it indexes the parts sideways:
 
-  1-base-floor       solid sheet on the box floor
-  2-base-dock        dock cutout; holds the bottom 5 mm of the dock
-  3-lid-pucks        four puck reliefs; caps the top 5 mm of the pucks
-  4-lid-top          solid sheet against the inside of the lid
+  1-base-floor   solid sheet on the box floor, under the dock
+  2-base-dock    dock cutout; holds the bottom 5 mm of the dock
+  3-lid-pucks    four puck holes; caps the top 5 mm of the pucks
+  4-lid-top      solid sheet against the inside of the lid
 
-Stack: 5 + 5 + 23.5 (dock 15 + pucks 13.5 - 5 overlap) + 5 = 38.5 mm inside.
+Stack through a puck: 5 + 15 (dock) + 13.5 (puck) + 5 = 38.5 mm, and the wood
+box is 38.5 inside: no squeeze (a gift box, not a shipping box). There is open
+air between the base and lid foam. The base foam fits inside the box's liner (--box); the lid foam fills
+the lid tray, which is wider by the liner wall and its clearance (--lid).
+
 Dock and puck sizes match fridge-dock.sc (mm, origin at the dock centre).
 The puck layout is symmetric in X and Y, so it lines up with the lid closed.
 
@@ -31,7 +37,7 @@ BY = [BY1, BY1 + PITCH_Y]
 
 DOCK_CLEAR = 0.2  # per side, so the dock drops in without tearing the foam
 PUCK_CLEAR = 0.0  # pocket size already has clearance round the puck
-OUTLINE_R = 1.0   # paper box corners are near square
+OUTLINE_R = 1.0   # box corners are near square
 
 
 def rrect(cx, cy, w, h, r):
@@ -56,17 +62,17 @@ def svg(title, w, h, shapes):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--box", nargs=2, type=float, default=[140.0, 155.0], metavar=("W", "H"),
-                    help="inside of the box base, mm (default 140 155)")
-    ap.add_argument("--lid", nargs=2, type=float, default=None, metavar=("W", "H"),
-                    help="inside of the lid, mm (default: same as --box)")
+                    help="inside of the box's liner, mm (default 140 155)")
+    ap.add_argument("--lid", nargs=2, type=float, default=[146.0, 161.0], metavar=("W", "H"),
+                    help="inside of the lid tray, mm (default 146 161, from box_svg.py)")
     ap.add_argument("--kerf", type=float, default=0.2, help="laser kerf in EVA, mm (default 0.2)")
     ap.add_argument("--out", type=Path, default=Path(__file__).parent)
     a = ap.parse_args()
     bw, bh = a.box
-    lw, lh = a.lid or a.box
+    lw, lh = a.lid
     k = a.kerf / 2
 
-    # The sheet canvas is the box inside; the outer cut sits kerf/2 outside it.
+    # The canvas is the box inside; the outer cut sits kerf/2 outside it.
     def outline(w, h):
         return rrect(0, 0, w + 2 * k, h + 2 * k, OUTLINE_R + k)
 
@@ -75,19 +81,17 @@ def main():
     pucks = [rrect(x, y, PW + 2 * PUCK_CLEAR - 2 * k, PH + 2 * PUCK_CLEAR - 2 * k,
                    POCKET_R + PUCK_CLEAR - k) for y in BY for x in BX]
 
+    n = "5 mm EVA, 1:1 (red = cut)"
     files = {
-        "foam-1-base-floor.svg": ("Foam 1/4 base floor, 5 mm EVA, 1:1 (red = cut)", bw, bh,
-                                  [outline(bw, bh)]),
-        "foam-2-base-dock.svg": ("Foam 2/4 base dock cutout, 5 mm EVA, 1:1 (red = cut)", bw, bh,
-                                 [outline(bw, bh), dock]),
-        "foam-3-lid-pucks.svg": ("Foam 3/4 lid puck reliefs, 5 mm EVA, 1:1 (red = cut)", lw, lh,
-                                 [outline(lw, lh)] + pucks),
-        "foam-4-lid-top.svg": ("Foam 4/4 lid top, 5 mm EVA, 1:1 (red = cut)", lw, lh,
-                               [outline(lw, lh)]),
+        "foam-1-base-floor.svg": (f"Foam 1/4 base floor, {n}", bw, bh, [outline(bw, bh)]),
+        "foam-2-base-dock.svg": (f"Foam 2/4 base dock cutout, {n}", bw, bh, [outline(bw, bh), dock]),
+        "foam-3-lid-pucks.svg": (f"Foam 3/4 lid puck holes, {n}", lw, lh, [outline(lw, lh)] + pucks),
+        "foam-4-lid-top.svg": (f"Foam 4/4 lid top, {n}", lw, lh, [outline(lw, lh)]),
     }
     a.out.mkdir(parents=True, exist_ok=True)
+    for old in a.out.glob("foam-*.svg"):
+        old.unlink()
     for name, (title, w, h, shapes) in files.items():
-        # canvas includes the kerf margin so the outer cut stays on the page
         (a.out / name).write_text(svg(title, w + 2 * k, h + 2 * k, shapes))
         print(a.out / name)
 
