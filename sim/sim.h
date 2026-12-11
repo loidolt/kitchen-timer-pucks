@@ -30,6 +30,7 @@ bool sim_control(const char *name);
 
 int sim_speed(void);
 int sim_power_off_count(void);  // hal_power_off() calls so far
+int sim_brightness(void);       // last hal_display_set_brightness(), 0..100
 int sim_announce_count(void);  // hal_peer_announce() calls so far
 int sim_last_chime(void);      // most recent factory chime, -1 after a stop or cue
 void sim_status(char *buf, size_t n);

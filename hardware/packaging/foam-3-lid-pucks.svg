@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="146.200mm" height="161.200mm" viewBox="-73.100 -80.600 146.200 161.200">
+  <title>Foam 3/4 lid puck holes, 5 mm EVA, 1:1 (red = cut)</title>
+  <g id="cut" fill="none" stroke="#FF0000" stroke-width="0.1">
+    <rect x="-73.100" y="-80.600" width="146.200" height="161.200" rx="1.100" ry="1.100"/>
+    <rect x="-47.300" y="5.100" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+    <rect x="9.100" y="5.100" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+    <rect x="-47.300" y="-50.900" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+    <rect x="9.100" y="-50.900" width="38.200" height="45.800" rx="6.800" ry="6.800"/>
+  </g>
+</svg>

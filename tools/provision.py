@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Write one puck's identity into its `puck` NVS partition.
 
-Reads tools/pucks.csv (copy tools/pucks.example.csv; the real file is gitignored because it
-holds the Wi-Fi password), builds an NVS image with ESP-IDF's nvs_partition_gen and,
+Reads tools/pucks.csv (copy tools/pucks.example.csv; the real file is gitignored), builds an NVS image with ESP-IDF's nvs_partition_gen and,
 with --port, flashes it to the `puck` partition only. Timer state (the `nvs` partition)
 and the firmware are left alone.
 
@@ -14,10 +13,16 @@ Run inside the ESP-IDF environment (. ~/esp/esp-idf/export.sh):
 Columns: id (1-4), accent (#RRGGBB), chime (0-3), clock_24h (0/1), flip (0/1: flip
 face-down to pause/dismiss), auto_rotate (0/1), tz (POSIX TZ string, quote it),
 wifi_ssid, wifi_pass. Keep in sync with load_puck_config() in firmware/app/main/hal_esp32.c.
+
+Any cell may be a secret reference instead of a value: `bao:<path>#<field>` reads the field
+from OpenBao's KV store with `bao kv get` (log in first; BAO_ADDR must be set), e.g.
+`bao:lra/pucks#wifi_pass`. Resolved values are never printed. They exist in plain text only in
+the temporary NVS image (deleted on exit, unless --out is given) and on the puck itself.
 """
 
 import argparse
 import csv
+import json
 import os
 import re
 import subprocess
@@ -47,6 +52,41 @@ def load_row(path, puck_id):
             if row['id'].strip() == str(puck_id):
                 return {k: (v or '').strip() for k, v in row.items()}
     sys.exit(f'puck {puck_id} not in {path}')
+
+
+_bao_cache = {}
+
+
+def bao_field(ref):
+    """Value of a `bao:<path>#<field>` reference, read with the OpenBao CLI."""
+    path, sep, field = ref[len('bao:'):].partition('#')
+    if not sep or not path or not field:
+        sys.exit(f'bad secret reference {ref!r}: use bao:<path>#<field>')
+    if path not in _bao_cache:
+        try:
+            out = subprocess.run(['bao', 'kv', 'get', '-format=json', path],
+                                 check=True, capture_output=True, text=True).stdout
+        except FileNotFoundError:
+            sys.exit('bao CLI not found (brew install openbao)')
+        except subprocess.CalledProcessError as e:
+            sys.exit(f'bao kv get {path} failed: {e.stderr.strip()}')
+        data = json.loads(out)['data']
+        if isinstance(data.get('data'), dict) and 'metadata' in data:  # KV v2 wraps the fields
+            data = data['data']
+        _bao_cache[path] = data
+    if field not in _bao_cache[path]:
+        sys.exit(f'no field {field!r} in bao secret {path}')
+    return str(_bao_cache[path][field])
+
+
+def resolve_secrets(row):
+    """Replace bao: references with their values. Returns the keys that came from bao."""
+    secret = set()
+    for key, value in row.items():
+        if value.startswith('bao:'):
+            row[key] = bao_field(value)
+            secret.add(key)
+    return secret
 
 
 def validate(row):
@@ -92,6 +132,7 @@ def main():
     args = ap.parse_args()
 
     row = load_row(args.csv, args.puck)
+    from_bao = resolve_secrets(row)
     validate(row)
     offset, size = puck_partition()
 
@@ -102,8 +143,9 @@ def main():
         out = args.out or os.path.join(tmp, f'puck{args.puck}.bin')
         subprocess.run([sys.executable, '-m', 'esp_idf_nvs_partition_gen', 'generate', src, out, hex(size)],
                        check=True, stdout=subprocess.DEVNULL)
+        wifi = ('from bao' if 'wifi_ssid' in from_bao else repr(row['wifi_ssid'])) if row['wifi_ssid'] else 'none'
         print(f'puck {args.puck}: accent {row["accent"]}, chime {row.get("chime")}, tz {row["tz"]!r}, '
-              f'wifi {row["wifi_ssid"]!r} -> {out} ({size} bytes)')
+              f'wifi {wifi} -> {out} ({size} bytes)')
 
         if args.port:
             subprocess.run([sys.executable, '-m', 'esptool', '--chip', 'esp32s3', '--port', args.port,

@@ -15,7 +15,13 @@ extern "C" {
 typedef struct {
     uint16_t freq_hz;
     uint16_t dur_ms;
+    uint16_t flags;  // KT_NOTE_*; 0 = bell
 } kt_note_t;
+
+// A near-pure tone (fundamental and a faint octave, no bell partials) with a softer
+// attack: for UI cues and clicks. Bells stay for alarms. The tiny speaker makes the bell's
+// upper partials (up to 5.4x the note) sound harsh on short cues.
+#define KT_NOTE_SOFT 0x0001
 
 #define KT_CHIME_COUNT 4
 #define KT_CHIME_MAX_NOTES 8

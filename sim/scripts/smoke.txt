@@ -16,19 +16,21 @@ expect running
 key pwr_long
 expect idle
 
-# A swipe that starts on START (the unlock gesture, on the wrong screen) or on a chip and
-# slides off does not fire it
+# A swipe that starts on START (the unlock gesture, on the wrong screen) or on QUICK SET
+# and slides off does not fire it
 drag 184 425 184 320 300
 expect idle
 drag 327 321 327 200 300
+expect_no_label BACK
 key pwr_long
 expect idle
 
-# Touch: drum swipe opens the setter, a chip sets 10 min, START runs it. A tap that
+# Touch: drum swipe opens the setter, QUICK SET 10 sets 10 min, START runs it. A tap that
 # registers twice on START must not reach +1 MIN / +5 MIN / MORE: the screen locks at once.
 drag 184 250 184 160 400
 expect setting
-tap 212 321
+tap 184 321
+tap 98 168
 tap 184 399
 tap 184 399
 tap 183 399
@@ -128,7 +130,7 @@ key boot_long
 wait 100
 shot settings.bmp
 expect_setting 24-HOUR CLOCK=OFF
-tap 184 113
+tap 184 279  # 24-HOUR CLOCK, fourth row
 tap 184 411
 expect idle
 key reset
@@ -218,7 +220,7 @@ expect_missed 1
 key motion
 wait 300
 shot missed.bmp
-tap 100 321
+set 180
 expect setting
 key pwr_long
 expect_missed 0
@@ -245,7 +247,7 @@ expect_remaining 594 596
 # where DISMISS appears); after that the pad dismisses
 key pwr_long
 expect idle
-tap 41 321
+set 60
 key pwr
 wait 59960
 expect alarming
@@ -257,10 +259,11 @@ expect dismissed
 wait 6000
 expect idle
 
-# Hours show as "1h00", never "1:00" (chip 30, then the drum up past 59:00)
+# Hours show as "1h00", never "1:00" (QUICK SET 30, then the drum up past 59:00)
 key pwr_long
 expect idle
-tap 327 321
+tap 184 321
+tap 270 244
 drag 184 280 184 60 600
 drag 184 280 184 60 600
 drag 184 280 184 60 600
@@ -293,7 +296,8 @@ expect idle
 # under the band; CANCEL adds nothing
 key pwr_long
 expect idle
-tap 212 321
+tap 184 321
+tap 98 168
 tap 184 399
 drag 184 425 184 320 300
 tap 297 396
@@ -326,7 +330,7 @@ expect idle
 
 # Over the alarm, MORE snoozes for the picked amount; the alarm stays quiet while the
 # picker is open, rings again on CANCEL or when the picker is left alone
-tap 41 321
+set 60
 tap 184 399
 wait 61000
 expect alarming
@@ -368,7 +372,7 @@ expect idle
 
 # Time's up with the screen in view: the tide's line rises to the top (0.7 s), then the
 # alarm is as before; DISMISS works from 0.4 s, mid-rise
-tap 41 321
+set 60
 tap 184 399
 wait 60250
 expect alarming
@@ -381,7 +385,7 @@ expect dismissed
 # Leaving the alarm: DISMISS drops the line off the bottom over the ready screen (0.5 s).
 # A second tap meanwhile, where START now is, is eaten; afterwards START works again.
 wait 600
-tap 41 321
+set 60
 tap 184 399
 wait 61500
 expect alarming
@@ -406,7 +410,8 @@ key pwr_long
 expect idle
 
 # Every button lets go when the finger slides off: it does not fire (PAUSE, DISMISS)
-tap 212 321
+tap 184 321
+tap 98 168
 tap 184 399
 drag 184 425 184 320 300
 press 184 318
@@ -418,7 +423,7 @@ key pwr_long
 expect idle
 
 # Restart by PWR before the last unlock expires. Also queue cancel + restart in a single tick.
-tap 41 321
+set 60
 key pwr
 drag 184 425 184 320 300
 key pwr_long
@@ -458,7 +463,10 @@ key pwr_long
 
 # ADD catches a moving row on press. Its eventual scroll destination is 31 minutes.
 # With a five-minute run the band and preview settle together, then lifting confirms.
-tap 156 321
+# (The flick is sensitive to its phase against the ~35 ms touch/refresh cycle: this wait
+# puts it where it was when the run was set by a chip tap. Retune it if earlier steps change.)
+set 300
+wait 25
 key pwr
 drag 184 425 184 320 300
 tap 297 396
@@ -526,7 +534,7 @@ key pwr_long
 
 # Over a nearly finished run, sliding off ADD keeps the picker open. If the timer
 # expires under the next press, lifting the same finger cannot snooze the new alarm.
-tap 41 321
+set 60
 key pwr
 wait 55000
 drag 184 425 184 320 300
@@ -543,3 +551,128 @@ release
 expect alarming
 expect_label DISMISS
 key pwr
+
+# QUICK SET: big preset tiles. A tile sets the time and goes back to the ready screen,
+# where it rolls in (it never starts it); the tile matching the time is outlined.
+wait 6000
+expect idle
+set 600
+tap 184 321
+expect_label BACK
+expect_label QUICK SET
+shot quick_set.bmp
+tap 270 92
+expect setting
+expect_no_label BACK
+expect_label 8:00
+wait 60
+shot quick_roll.bmp
+tap 184 321
+tap 270 320
+expect_label 1h00
+# A tap that registers twice on QUICK SET cannot set the tile that appears under it
+# (45 MIN); BACK changes nothing, and a repeat on BACK cannot reach START.
+tap 170 321
+tap 170 321
+expect_label BACK
+expect_no_label 45:00
+tap 184 399
+tap 184 399
+expect setting
+expect_label 1h00
+expect_no_label BACK
+# Left alone it goes back after 10 s; PWR on it starts the time shown.
+tap 184 321
+wait 10500
+expect_no_label BACK
+expect setting
+tap 184 321
+key pwr
+expect running
+expect_no_label BACK
+expect_remaining 3598 3600
+key pwr_long
+expect idle
+
+# Settings: BRIGHTNESS scales the screen (the list scrolls; DONE stays put). The alarm
+# would still be full; here Settings itself shows the level at once.
+key boot_long
+wait 400
+expect_label QUICK SET TIMES
+expect_brightness 100
+tap 184 167
+wait 400
+expect_setting BRIGHTNESS=LOW
+expect_brightness 45
+tap 184 167
+tap 184 167
+wait 400
+expect_setting BRIGHTNESS=HIGH
+expect_brightness 100
+drag 184 330 184 150 300
+wait 800
+expect_label HEAR OTHER PUCKS
+shot settings_scrolled.bmp
+drag 184 150 184 360 300
+wait 800
+# QUICK SET TIMES: tile 1 (4 MIN) set to 13 with two slow drags (four rows each) sorts
+# to the third tile; the outline follows it. CANCEL changes nothing. The times survive a
+# reset and QUICK SET uses them.
+tap 184 223
+wait 400
+expect_label EDIT QUICK SET
+shot quick_edit.bmp
+tap 98 92
+wait 400
+expect_label TILE 1
+expect_label was 4 min
+drag 184 300 184 88 1500
+wait 900
+drag 184 300 184 88 1500
+wait 900
+shot quick_tile.bmp
+tap 270 399
+wait 400
+expect_label EDIT QUICK SET
+expect_label 13
+expect_no_label 4
+shot quick_edit_saved.bmp
+tap 270 244
+wait 400
+expect_label TILE 6
+expect_label was 30 min
+drag 184 120 184 300 200
+wait 900
+tap 100 399
+wait 400
+expect_label EDIT QUICK SET
+expect_label 30
+wait 400
+tap 270 399
+wait 400
+expect_label SETTINGS
+tap 184 411
+key reset
+wait 300
+tap 184 321
+wait 400
+expect_label 13
+tap 98 168
+expect_label 13:00
+# RESET brings back 4..60; Settings closing (any button) also closes the editor.
+key boot_long
+wait 400
+tap 184 223
+wait 400
+tap 100 399
+wait 400
+expect_label 4
+expect_no_label 13
+tap 98 92
+wait 400
+expect_label TILE 1
+key pwr
+wait 400
+expect_no_label TILE 1
+expect_no_label EDIT QUICK SET
+expect setting

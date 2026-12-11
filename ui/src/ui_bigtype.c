@@ -50,9 +50,13 @@ LV_FONT_DECLARE(kt_text_22);
 #define BREATHE_HI 210
 #define RECENTRE_MS 420        // the time gains or loses a character: it glides back to centre
 #define START_MS 550           // START: the tide's line rises to its starting height this long
-#define CHIP_SLIDE_MS 200      // the selected-chip outline slides to another chip this long
-#define ROLL_MS 180            // a chip tap: the new time rolls in from above or below
+#define QUICK_IDLE_MS 10000    // QUICK SET untouched this long: back to the ready screen
+#define QUICK_COUNT APP_QUICK_COUNT  // QUICK SET tiles, two columns (times: app_quick_min)
+#define QUICK_TW ((W - 32 - 8) / 2)  // ...each this big
+#define QUICK_TH 68
+#define ROLL_MS 180            // a quick time chosen: the new time rolls in from above or below
 #define ROLL_PX 18
+#define DRUM_ROLL_MS 110       // a drum step: the new value eases from where the old one was
 #define DRUM_REST_MS 220       // the drum, let go mid-step, glides back onto the value
 #define PRESS_DIP_PX 3         // ...and in by this much all round, corners following
 #define PRESS_MS 90            // buttons dip under the finger this fast
@@ -65,6 +69,12 @@ LV_FONT_DECLARE(kt_text_22);
 #define PICK_LINE_SPACE 14
 #define PICK_IDLE_MS 10000     // untouched this long: the picker closes, nothing added
 #define PICK_SNAP_MS 320       // the wheel's glide to rest after a flick or a tap on a row
+#define SET_LIST_Y 86          // Settings: the scrolling list of rows, between the info line and DONE
+#define SET_LIST_H 294         // five rows and a sliver of the sixth, so it reads as "more below"
+#define SET_ROW_PITCH 56
+#define SET_ROW_H 50
+
+_Static_assert(PICK_MAX_MIN == APP_QUICK_MAX_MIN, "the tile editor reuses the add-time wheel");
 
 // Four text levels and two surfaces. Each means one thing.
 #define C_TEXT 0xFFFFFF     // the time, button labels
@@ -75,16 +85,41 @@ LV_FONT_DECLARE(kt_text_22);
 #define C_OUTLINE 0x4A4A4A  // outlined surface
 #define C_WARN 0xFF6B6B
 
-typedef enum { M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS, M_PICK } mode_t;
+typedef enum {
+    M_NONE = -1, M_READY, M_RUN_LOCKED, M_RUN_LIVE, M_PAUSED, M_ALARM, M_DOCK, M_OFF, M_SETTINGS, M_PICK, M_QUICK,
+    M_QEDIT,  // Settings > QUICK SET TIMES: the tiles, a tap edits one
+    M_QTILE,  // ...editing one: the minutes wheel, CANCEL / SAVE
+    M_UPDATE, // Settings > FIRMWARE UPDATE: where to upload, the code, progress
+} mode_t;
 
 static lv_obj_t *s_root, *s_tide, *s_id, *s_hdr, *s_ghost_hi, *s_digits, *s_ghost_lo, *s_drum;
-static lv_obj_t *s_chips, *s_start, *s_unlock_hint, *s_unlock_bar;
+static lv_obj_t *s_quick_btn, *s_start, *s_unlock_hint, *s_unlock_bar;
+// QUICK SET page: big tiles of common times. A tile sets the time and goes back to the ready
+// screen (START or PWR then runs it), so a wrong tile never starts a timer.
+static lv_obj_t *s_quick_tile[QUICK_COUNT], *s_quick_back;
+static bool s_quick_open;
+static int32_t s_quick_ready;     // the ready time while it is open
+static int32_t s_quick_sel = -2;  // tile marked as matching that time (-1 none, -2 not drawn yet)
+static int s_quick_roll;          // set on a tile tap: the ready screen rolls the new time in
+static lv_obj_t *s_quick_num[QUICK_COUNT], *s_quick_unit[QUICK_COUNT];
+static int s_quick_shown[QUICK_COUNT];  // minutes each tile shows now (0: not drawn yet)
+// Editing the QUICK SET times, inside Settings (closes with them).
+typedef enum { QE_OFF = 0, QE_GRID, QE_TILE } qedit_t;
+static qedit_t s_qedit;
+static int s_qedit_tile;          // QE_TILE: the tile being changed
+static int s_qedit_mark = -1;     // QE_GRID: outline the tile just saved, where it sorted to
+static lv_obj_t *s_qedit_btn[2], *s_qedit_lbl[2];  // RESET, DONE
 static lv_obj_t *s_primary, *s_primary_lbl, *s_secondary, *s_secondary_lbl;
 static lv_obj_t *s_pair, *s_pair_btn[3], *s_pair_lbl[3], *s_dismiss, *s_dismiss_lbl;
 static lv_obj_t *s_dock_num, *s_dock_batt, *s_dock_tide, *s_shield;
 static int32_t s_dock_level = H;  // dock face: y of the charge line (H: none)
-static lv_obj_t *s_set_info, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
+static lv_obj_t *s_set_info, *s_set_list, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
 static lv_obj_t *s_banner, *s_banner_lbl;
+// FIRMWARE UPDATE page: the address to open, the code the page asks for, progress, BACK.
+static lv_obj_t *s_upd_hint, *s_upd_addr, *s_upd_cap, *s_upd_code, *s_upd_bar, *s_upd_fill, *s_upd_msg, *s_upd_ver;
+static lv_obj_t *s_upd_back;
+static uint32_t s_upd_msg_color = 0xFFFFFFFFu;  // NO_COLOR: not written yet
+static int32_t s_upd_fill_w = -1;
 static lv_obj_t *s_pause_line, *s_resume_hint;  // paused: the frozen tide line, "resume now, ready at"
 static int32_t s_hold_w;  // how far the fill has crossed the button, 0..HOLD_W
 // Pause <-> run transition. Each value is where its animation is now, so a quick PWR
@@ -111,12 +146,9 @@ static lv_opa_t s_flood_opa;         // the fill's strength (the snooze thins it
 typedef enum { FILL_RISE, FILL_DRAIN, FILL_SINK } fill_kind_t;
 static fill_kind_t s_flood_kind;
 // Ready screen.
-static lv_obj_t *s_chip_hl;          // outline on the chip that matches the time shown
-static int32_t s_chip_sel = -2;      // its chip, -1 none, -2 not placed yet (no slide)
-static int32_t s_chip_hl_x;
-static int32_t s_drum_off;           // the drum's follow-the-finger offset, px
-static int s_roll_dir;               // a chip tap is changing the time: roll from +1 below / -1 above
-static int32_t s_ready_shown = -1;   // the time the ready screen showed last
+static int32_t s_drum_off;          // the drum's follow-the-finger offset, px
+static int32_t s_drum_roll;          // a drum step's roll-in, eased back to 0, px (added to s_drum_off)
+static int s_roll_dir;               // a quick time is coming in: roll from +1 below / -1 above
 static int32_t s_tide_h;             // the tide's height for the time left
 static int32_t s_tide_rise = 1000;   // 0..1000: how far a just-started tide has risen to it
 static void flood_draw_cb(lv_event_t *e);
@@ -124,6 +156,7 @@ static void dock_num_cb(lv_event_t *e);
 static void press_feedback(lv_obj_t *b, lv_color_t pressed_bg);
 static void press_tint(lv_obj_t *b, lv_color_t tint, lv_opa_t opa);
 static void drum_off_cb(void *o, int32_t v);
+static void drum_roll_cb(void *o, int32_t v);
 static void glide_ex(void *var, lv_anim_exec_xcb_t cb, int32_t from, int32_t to, uint32_t ms, uint32_t delay,
                      lv_anim_path_cb_t path, lv_anim_completed_cb_t done);
 // Add-time picker ("MORE" next to +1 / +5): a wheel of minutes over the running or alarm screen.
@@ -135,6 +168,7 @@ static uint32_t s_pick_touch;     // lv tick of the last touch on it
 static int32_t s_pick_last = PICK_DEFAULT_MIN;
 static int32_t s_pick_centre;     // row under the band as drawn (-1: not read yet)
 static int32_t pick_centre_row(void);
+static void quick_label(int i);
 
 static mode_t s_mode = M_NONE;
 static uint32_t s_accent;
@@ -144,7 +178,8 @@ static int32_t s_drum_last_y, s_drum_travel;  // travel in px x4 (gain)
 static uint32_t s_drum_last_ms;
 static int32_t s_shield_y0;
 static bool s_shield_tracking;
-static char s_cache[6 + APP_SET_COUNT][48];
+static char s_cache[6 + APP_SET_COUNT + 5][48];
+#define UPD_SLOT (6 + APP_SET_COUNT)  // the update page's five texts
 #define CACHE_SLOTS (sizeof s_cache / sizeof s_cache[0])
 // Last colours written by ui_update(). LVGL repaints an object on every style write, even
 // when the value is unchanged, so anything set per tick goes through these.
@@ -207,6 +242,28 @@ static void guard_repeat(void)
     s_repeat_until = lv_tick_get() + REPEAT_GUARD_MS;
 }
 
+#ifdef KT_TOUCH_DEBUG
+// Touch-debug builds (firmware: idf.py -DKT_TOUCH_DEBUG=1): every button's outcome, with
+// the point and its label, so a missed tap shows whether it never arrived, landed beside
+// the button, slid off (PRESS_LOST) or was absorbed by a guard.
+#include <stdio.h>
+static void touch_debug_cb(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    const char *what = code == LV_EVENT_PRESSED ? "pressed" : code == LV_EVENT_CLICKED ? "CLICKED"
+                     : code == LV_EVENT_PRESS_LOST ? "press LOST" : code == LV_EVENT_RELEASED ? "released" : NULL;
+    if (!what) return;
+    lv_obj_t *b = lv_event_get_current_target(e);
+    lv_obj_t *l = lv_obj_get_child(b, 0);
+    lv_point_t p = {0, 0};
+    if (lv_indev_active()) lv_indev_get_point(lv_indev_active(), &p);
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    printf("ui: button '%s' %s at %d,%d (button %d,%d..%d,%d)\n", l ? lv_label_get_text(l) : "?", what, (int)p.x,
+           (int)p.y, (int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2);
+}
+#endif
+
 static void button_press_cb(lv_event_t *e)
 {
     lv_indev_t *in = lv_indev_active();
@@ -217,6 +274,9 @@ static void button_press_cb(lv_event_t *e)
          LV_ABS(p.x - s_repeat_point.x) <= REPEAT_RADIUS_PX && LV_ABS(p.y - s_repeat_point.y) <= REPEAT_RADIUS_PX)) {
         lv_indev_wait_release(in);  // a slow lift must not turn an ignored press into a click
         lv_event_stop_processing(e);
+#ifdef KT_TOUCH_DEBUG
+        printf("ui: press at %d,%d absorbed by a guard (alarm start or repeat)\n", (int)p.x, (int)p.y);
+#endif
     }
 }
 
@@ -229,6 +289,9 @@ static lv_obj_t *button(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32
     // on a button, like the unlock swipe, must never press it.)
     lv_obj_set_press_lock(b, false);
     lv_obj_add_event_cb(b, button_press_cb, LV_EVENT_PRESSED, NULL);
+#ifdef KT_TOUCH_DEBUG
+    lv_obj_add_event_cb(b, touch_debug_cb, LV_EVENT_ALL, NULL);
+#endif
     lv_obj_set_pos(b, x, y);
     lv_obj_set_size(b, w, h);
     lv_obj_set_style_radius(b, 18, 0);
@@ -260,7 +323,7 @@ static void show(lv_obj_t *o, bool on) { lv_obj_set_hidden(o, !on); }
 
 static void click_tick(void)
 {
-    const hal_note_t n = {2400, 6};
+    const hal_note_t n = {1400, 10, KT_NOTE_SOFT};
     hal_audio_play(&n, 1, 12);  // a faint detent click under the finger
 }
 
@@ -313,8 +376,14 @@ static void drum_cb(lv_event_t *e)
     const int32_t detent = DRUM_STEP_PX * 4;
     const int32_t steps = (s_drum_travel + (s_drum_travel >= 0 ? detent / 2 : -detent / 2)) / detent;
     s_drum_travel -= steps * detent;
+    const int32_t was_at = s_drum_off + s_drum_roll;
     drum_off_cb(s_drum, -s_drum_travel / 8);
     if (steps == 0) return;
+    // A step moves the follow offset by a whole detent (from one side of the value to the
+    // other). The new value takes over exactly where the old one was drawn and eases from
+    // there into its offset, so a step never shows as a jump. Offset only, no fade: flicks
+    // step many times a second.
+    glide_ex(s_drum, drum_roll_cb, was_at - s_drum_off, 0, DRUM_ROLL_MS, 0, lv_anim_path_ease_out, NULL);
     int32_t v = app_timer()->set_s;
     for (int32_t i = 0; i < (steps > 0 ? steps : -steps); i++) v = kt_dial_step(v, steps > 0 ? +1 : -1);
     if (v < 1) v = kt_dial_step(0, +1);
@@ -322,14 +391,48 @@ static void drum_cb(lv_event_t *e)
     app_send(KT_EV_SET_DURATION, v);
 }
 
-static const int32_t k_presets[6] = {60, 180, 300, 600, 900, 1800};
-
-static void chip_cb(lv_event_t *e)
+static void quick_open_cb(lv_event_t *e)
 {
-    const int32_t s = (int32_t)(intptr_t)lv_event_get_user_data(e);
-    s_roll_dir = s > s_ready_shown ? +1 : -1;  // larger times sit below: they roll up into place
-    ensure_setting();
+    (void)e;
+    s_quick_open = true;
+    s_quick_sel = -2;
+    app_wake();  // redraw now, on the page
+    // The tiles appear under the finger that just lifted: a tap that registers twice must
+    // not set a time. (After the redraw: a change of screen clears the guard.)
+    guard_repeat();
+}
+
+static void quick_close(void)
+{
+    s_quick_open = false;
+    s_quick_roll = 0;
+}
+
+static void qedit_tile_open(int i);
+
+static void quick_tile_cb(lv_event_t *e)
+{
+    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_mode == M_QEDIT) {
+        qedit_tile_open(i);
+        return;
+    }
+    const int32_t s = app_quick_min(i) * 60;
+    ensure_setting();  // while the page is still open: the ready screen comes back with the new time
+    const int32_t was = s_quick_ready;
+    quick_close();
+    // Larger times sit below on the drum: they roll up into place, smaller ones down.
+    s_quick_roll = s > was ? +1 : s < was ? -1 : 0;
     app_send(KT_EV_SET_DURATION, s);
+    guard_repeat();  // the QUICK SET button comes back under the bottom row
+}
+
+static void quick_back_cb(lv_event_t *e)
+{
+    (void)e;
+    quick_close();
+    app_wake();
+    guard_repeat();  // START comes back under BACK
 }
 
 static void start_cb(lv_event_t *e)
@@ -481,7 +584,58 @@ static void dismiss_cb(lv_event_t *e)
 
 static void setting_cb(lv_event_t *e)
 {
-    app_settings_cycle((app_setting_t)(intptr_t)lv_event_get_user_data(e));
+    const app_setting_t which = (app_setting_t)(intptr_t)lv_event_get_user_data(e);
+    if (which == APP_SET_UPDATE) {
+        app_update_open();
+        guard_repeat();  // BACK sits where DONE was
+        return;
+    }
+    if (which != APP_SET_QUICK) {
+        app_settings_cycle(which);
+        return;
+    }
+    s_qedit = QE_GRID;
+    s_qedit_mark = -1;
+    app_wake();
+    guard_repeat();  // tiles appear under the finger
+}
+
+static void set_list_scroll_cb(lv_event_t *e)
+{
+    (void)e;
+    app_touch();  // reading down the list keeps Settings open
+}
+
+// ---- QUICK SET editor ----
+
+static void qedit_tile_open(int i)
+{
+    s_qedit = QE_TILE;
+    s_qedit_tile = i;
+    s_pick_centre = -1;
+    lv_roller_set_selected(s_roller, (uint32_t)(app_quick_min(i) - 1), LV_ANIM_OFF);
+    app_wake();
+    guard_repeat();  // CANCEL / SAVE sit where the bottom row of tiles was
+}
+
+static void qedit_btn_cb(lv_event_t *e)
+{
+    const bool done = (intptr_t)lv_event_get_user_data(e) != 0;
+    if (done) {
+        s_qedit = QE_OFF;  // back to the Settings list
+        app_wake();
+    } else {
+        s_qedit_mark = -1;
+        app_quick_reset();
+    }
+    guard_repeat();
+}
+
+static void update_back_cb(lv_event_t *e)
+{
+    (void)e;
+    app_update_close();  // refused while an upload is written; BACK is hidden then anyway
+    guard_repeat();
 }
 
 static void settings_done_cb(lv_event_t *e)
@@ -540,6 +694,14 @@ static void pick_btn_cb(lv_event_t *e)
         if (add) lv_roller_set_selected(s_roller, (uint32_t)pick_centre_row(), LV_ANIM_OFF);
         return;
     }
+    if (s_mode == M_QTILE) {  // the same wheel and buttons edit a QUICK SET tile: CANCEL / SAVE
+        s_qedit = QE_GRID;
+        s_qedit_mark = -1;
+        if (add) s_qedit_mark = app_quick_set(s_qedit_tile, (int)lv_roller_get_selected(s_roller) + 1);
+        app_wake();
+        guard_repeat();
+        return;
+    }
     if (!add) {
         pick_close();
         app_wake();
@@ -575,10 +737,16 @@ static void shield_cb(lv_event_t *e)
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
     if (s_mode == M_DOCK || s_mode == M_OFF || s_wake_only) {
+#ifdef KT_TOUCH_DEBUG
+        if (code == LV_EVENT_PRESSED) printf("ui: shield (wake only) took press at %d,%d\n", (int)p.x, (int)p.y);
+#endif
         if (code == LV_EVENT_PRESSED) app_wake();
         return;
     }
     if (code == LV_EVENT_PRESSED) {
+#ifdef KT_TOUCH_DEBUG
+        printf("ui: shield (locked screen) took press at %d,%d\n", (int)p.x, (int)p.y);
+#endif
         s_hint_until = lv_tick_get() + HINT_LIT_MS;  // "I felt that: this is how"
         s_shield_y0 = p.y;
         s_shield_tracking = p.y >= UNLOCK_ZONE_Y;
@@ -658,30 +826,58 @@ static void build(const app_view_t *v)
     lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_drum, drum_cb, LV_EVENT_PRESS_LOST, NULL);
 
-    s_chips = box(s_root);
-    lv_obj_set_pos(s_chips, 16, 292);
-    lv_obj_set_size(s_chips, W - 32, 58);
-    lv_obj_set_flex_flow(s_chips, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(s_chips, 6, 0);
-    static const char *names[6] = {"1", "3", "5", "10", "15", "30"};
-    for (int i = 0; i < 6; i++) {
-        lv_obj_t *l;
-        lv_obj_t *b = button(s_chips, 0, 0, 51, 58, &kt_text_34, &l);
-        lv_obj_set_style_radius(b, 12, 0);
-        lv_obj_set_press_lock(b, false);  // a swipe that slides off does not fire it
-        style_filled(b, l, C_CHIP, C_TEXT);
-        lv_label_set_text(l, names[i]);
-        lv_obj_add_event_cb(b, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k_presets[i]);
-        press_feedback(b, lv_color_hex(0x343434));  // lit a little under the finger
+    // QUICK SET: opens the page of big preset tiles. Outlined, so START stays the one
+    // coloured button.
+    lv_obj_t *ql;
+    s_quick_btn = button(s_root, 16, 292, W - 32, 58, &kt_text_34, &ql);
+    lv_obj_set_style_radius(s_quick_btn, 14, 0);
+    style_outline(s_quick_btn, ql, C_OUTLINE, C_TEXT);
+    press_tint(s_quick_btn, lv_color_white(), 40);
+    lv_label_set_text(ql, "QUICK SET");
+    lv_obj_add_event_cb(s_quick_btn, quick_open_cb, LV_EVENT_CLICKED, NULL);
+
+    // The page: two columns of minutes, the number big with "MIN" after it on its baseline.
+    {
+        const int32_t tw = QUICK_TW, th = QUICK_TH, gap = 8;  // quick_label() places the words
+        for (int i = 0; i < QUICK_COUNT; i++) {
+            lv_obj_t *l;
+            lv_obj_t *b = s_quick_tile[i] = button(s_root, 16 + (i % 2) * (tw + gap), HEADER_H + 8 + (i / 2) * (th + gap),
+                                                   tw, th, &kt_digits_56, &l);
+            lv_obj_set_style_radius(b, 14, 0);
+            style_filled(b, l, C_CHIP, C_TEXT);
+            lv_obj_set_style_border_color(b, lv_color_hex(s_accent), 0);  // shown on the tile matching the time
+            press_feedback(b, lv_color_hex(0x343434));  // lit a little under the finger
+            lv_obj_set_align(l, LV_ALIGN_TOP_LEFT);
+            s_quick_num[i] = l;
+            s_quick_unit[i] = label(b, &kt_text_26, C_DIM);
+            lv_label_set_text(s_quick_unit[i], "MIN");
+            s_quick_shown[i] = 0;
+            quick_label(i);
+            lv_obj_add_event_cb(b, quick_tile_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        }
+        lv_obj_t *bl;
+        s_quick_back = button(s_root, 16, 364, W - 32, 70, &kt_text_34, &bl);
+        style_outline(s_quick_back, bl, C_OUTLINE, C_TEXT);
+        press_tint(s_quick_back, lv_color_white(), 40);
+        lv_label_set_text(bl, "BACK");
+        lv_obj_add_event_cb(s_quick_back, quick_back_cb, LV_EVENT_CLICKED, NULL);
+
+        // Editing them (from Settings): the same tiles, RESET and DONE below.
+        const int32_t bw = (W - 32) / 2 - 5;
+        for (int i = 0; i < 2; i++) {
+            s_qedit_btn[i] = button(s_root, 16 + i * (bw + 10), 364, bw, 70, &kt_text_34, &s_qedit_lbl[i]);
+            lv_obj_set_style_radius(s_qedit_btn[i], 14, 0);
+            if (i == 0) {
+                style_outline(s_qedit_btn[i], s_qedit_lbl[i], C_OUTLINE, C_TEXT);
+                press_tint(s_qedit_btn[i], lv_color_white(), 40);
+            } else {
+                style_filled(s_qedit_btn[i], s_qedit_lbl[i], s_accent, 0x000000);
+                press_feedback(s_qedit_btn[i], lv_color_darken(lv_color_hex(s_accent), 50));
+            }
+            lv_label_set_text(s_qedit_lbl[i], i == 0 ? "RESET" : "DONE");
+            lv_obj_add_event_cb(s_qedit_btn[i], qedit_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        }
     }
-    s_chip_hl = box(s_chips);  // fade with the presets, including a reversal into the dock face
-    lv_obj_set_ignore_layout(s_chip_hl, true);
-    lv_obj_set_size(s_chip_hl, 51, 58);
-    lv_obj_set_style_radius(s_chip_hl, 12, 0);
-    lv_obj_set_style_border_width(s_chip_hl, 3, 0);
-    lv_obj_set_style_border_color(s_chip_hl, lv_color_hex(s_accent), 0);
-    lv_obj_set_clickable(s_chip_hl, false);
-    show(s_chip_hl, false);
 
     lv_obj_t *sl;
     s_start = button(s_root, 16, 360, W - 32, 78, &kt_text_34, &sl);
@@ -840,9 +1036,23 @@ static void build(const app_view_t *v)
     // Settings: one big row per setting; tap to toggle or cycle.
     s_set_info = label(s_root, &kt_text_22, C_HINT);
     lv_obj_align(s_set_info, LV_ALIGN_TOP_LEFT, 22, 56);
+    // The rows scroll under the info line; DONE stays put. A thin bar on the right says
+    // where in the list you are.
+    s_set_list = box(s_root);
+    lv_obj_set_pos(s_set_list, 0, SET_LIST_Y);
+    lv_obj_set_size(s_set_list, W, SET_LIST_H);
+    lv_obj_set_scrollable(s_set_list, true);
+    lv_obj_set_scroll_dir(s_set_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_set_list, LV_SCROLLBAR_MODE_ON);
+    lv_obj_set_style_width(s_set_list, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(s_set_list, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(s_set_list, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(s_set_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(s_set_list, lv_color_hex(C_OUTLINE), LV_PART_SCROLLBAR);
+    lv_obj_add_event_cb(s_set_list, set_list_scroll_cb, LV_EVENT_SCROLL, NULL);
     for (int i = 0; i < APP_SET_COUNT; i++) {
         lv_obj_t *l;
-        s_set_row[i] = button(s_root, 16, 88 + i * 58, W - 32, 50, &kt_text_26, &l);
+        s_set_row[i] = button(s_set_list, 16, i * SET_ROW_PITCH, W - 32, SET_ROW_H, &kt_text_26, &l);
         lv_obj_set_style_radius(s_set_row[i], 14, 0);
         press_feedback(s_set_row[i], lv_color_hex(0x343434));
         style_filled(s_set_row[i], l, C_CHIP, C_TEXT);
@@ -859,6 +1069,47 @@ static void build(const app_view_t *v)
     style_filled(s_set_done, dl, s_accent, 0x000000);
     lv_label_set_text(dl, "DONE");
     lv_obj_add_event_cb(s_set_done, settings_done_cb, LV_EVENT_CLICKED, NULL);
+
+    // FIRMWARE UPDATE: left-aligned like the Settings info line.
+    s_upd_hint = label(s_root, &kt_text_22, C_HINT);
+    lv_obj_set_width(s_upd_hint, W - 44);
+    lv_label_set_long_mode(s_upd_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(s_upd_hint, 22, 58);
+    s_upd_addr = label(s_root, &kt_text_34, C_TEXT);
+    lv_obj_set_width(s_upd_addr, W - 44);
+    lv_label_set_long_mode(s_upd_addr, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_upd_addr, 22, 112);
+    s_upd_cap = label(s_root, &kt_text_22, C_HINT);
+    lv_obj_set_pos(s_upd_cap, 22, 172);
+    lv_label_set_text(s_upd_cap, "CODE");
+    s_upd_code = label(s_root, &kt_digits_56, s_accent);
+    lv_obj_set_pos(s_upd_code, 22, 196);
+    s_upd_bar = box(s_root);
+    lv_obj_set_pos(s_upd_bar, 22, 276);
+    lv_obj_set_size(s_upd_bar, W - 44, 10);
+    lv_obj_set_style_radius(s_upd_bar, 5, 0);
+    lv_obj_set_style_bg_opa(s_upd_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_upd_bar, lv_color_hex(C_CHIP), 0);
+    s_upd_fill = box(s_upd_bar);
+    lv_obj_set_size(s_upd_fill, 0, 10);
+    lv_obj_set_style_radius(s_upd_fill, 5, 0);
+    lv_obj_set_style_bg_opa(s_upd_fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_upd_fill, lv_color_hex(s_accent), 0);
+    s_upd_msg = label(s_root, &kt_text_26, C_TEXT);
+    lv_obj_set_width(s_upd_msg, W - 44);
+    lv_label_set_long_mode(s_upd_msg, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(s_upd_msg, 22, 296);
+    s_upd_ver = label(s_root, &kt_text_22, C_HINT);
+    lv_obj_set_width(s_upd_ver, W - 44);
+    lv_label_set_long_mode(s_upd_ver, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_upd_ver, 22, 350);
+    lv_obj_t *ul;
+    s_upd_back = button(s_root, 16, 386, W - 32, 50, &kt_text_34, &ul);
+    lv_obj_set_style_radius(s_upd_back, 14, 0);
+    press_feedback(s_upd_back, lv_color_hex(0x343434));
+    style_outline(s_upd_back, ul, C_OUTLINE, C_TEXT);
+    lv_label_set_text(ul, "BACK");
+    lv_obj_add_event_cb(s_upd_back, update_back_cb, LV_EVENT_CLICKED, NULL);
 
     // Another puck's alarm: a pill in that puck's colour, in place of the header, so it
     // never covers this puck's time.
@@ -1145,48 +1396,63 @@ static void tide_rise_cb(void *o, int32_t v)
     tide_place();
 }
 
-static void chip_hl_x_cb(void *o, int32_t v)
+// QUICK SET: an outline in the puck's colour on the tile that matches the time set now.
+static void quick_outline(int32_t i)
 {
-    s_chip_hl_x = v;
-    lv_obj_set_x(o, v);
+    if (i == s_quick_sel) return;
+    s_quick_sel = i;
+    for (int k = 0; k < QUICK_COUNT; k++) lv_obj_set_style_border_width(s_quick_tile[k], k == i ? 3 : 0, 0);
 }
 
-static int32_t chip_x(int i) { return i * (51 + 6); }
-
-// The outline sits on the chip that matches the time shown, and slides when it changes.
-static void chip_select(int32_t value)
+static void quick_mark(int32_t value)
 {
     int32_t i = -1;
-    for (int k = 0; k < 6; k++) {
-        if (k_presets[k] == value) i = k;
+    for (int k = 0; k < QUICK_COUNT; k++) {
+        if (i < 0 && app_quick_min(k) * 60 == value) i = k;
     }
-    if (i == s_chip_sel) return;
-    const int32_t was = s_chip_sel;
-    s_chip_sel = i;
-    if (i < 0) {
-        if (was >= 0) fade_out(s_chip_hl);
-        else show(s_chip_hl, false);
-        return;
-    }
-    settle(s_chip_hl);
-    show(s_chip_hl, true);
-    if (was >= 0) {
-        glide(s_chip_hl, chip_hl_x_cb, s_chip_hl_x, chip_x(i), CHIP_SLIDE_MS, 0);
-    } else {
-        chip_hl_x_cb(s_chip_hl, chip_x(i));
-        if (was == -1) glide(s_chip_hl, opa_cb, LV_OPA_TRANSP, LV_OPA_COVER, TRANS_FADE_MS, 0);
-    }
+    quick_outline(i);
+}
+
+// A tile's number with "MIN" after it on its baseline, the pair centred. Redrawn only when
+// its time changes (the editor, RESET).
+static void quick_label(int i)
+{
+    const int m = app_quick_min(i);
+    if (m == s_quick_shown[i]) return;
+    s_quick_shown[i] = m;
+    const int32_t tw = QUICK_TW, th = QUICK_TH, unit_gap = 6;
+    const int32_t fh = lv_font_get_line_height(&kt_digits_56), uh = lv_font_get_line_height(&kt_text_26);
+    lv_label_set_text_fmt(s_quick_num[i], "%d", m);
+    lv_point_t nsz, usz;
+    lv_text_get_size(&nsz, lv_label_get_text(s_quick_num[i]), &kt_digits_56, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&usz, "MIN", &kt_text_26, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const int32_t x0 = (tw - nsz.x - unit_gap - usz.x) / 2, y0 = (th - fh) / 2;
+    lv_obj_set_pos(s_quick_num[i], x0, y0);
+    lv_obj_set_pos(s_quick_unit[i], x0 + nsz.x + unit_gap, y0 + (fh - kt_digits_56.base_line) - (uh - kt_text_26.base_line));
 }
 
 // The drum follows the finger between values: the column of times moves with it by up to
-// half a step, flips to the next value, and glides back to rest when the finger lifts.
+// half a step, rolls on to the next value, and glides back to rest when the finger lifts.
+static void drum_apply(void)
+{
+    const int32_t v = s_drum_off + s_drum_roll;
+    digits_ty_cb(s_digits, v);
+    lv_obj_set_style_translate_y(s_ghost_hi, v, 0);
+    lv_obj_set_style_translate_y(s_ghost_lo, v, 0);
+}
+
 static void drum_off_cb(void *o, int32_t v)
 {
     (void)o;
     s_drum_off = v;
-    digits_ty_cb(s_digits, v);
-    lv_obj_set_style_translate_y(s_ghost_hi, v, 0);
-    lv_obj_set_style_translate_y(s_ghost_lo, v, 0);
+    drum_apply();
+}
+
+static void drum_roll_cb(void *o, int32_t v)
+{
+    (void)o;
+    s_drum_roll = v;
+    drum_apply();
 }
 
 // Every button dips under the finger: in by PRESS_DIP_PX all round, its colour shifted. Its
@@ -1280,7 +1546,9 @@ static mode_t mode_for(const app_view_t *v)
 {
     if (v->screen_off && v->state != KT_STATE_ALARMING) return M_OFF;
     if (s_pick_open) return M_PICK;
-    if (v->settings_open) return M_SETTINGS;
+    if (v->settings_open && v->update_open) return M_UPDATE;
+    if (v->settings_open) return s_qedit == QE_TILE ? M_QTILE : s_qedit == QE_GRID ? M_QEDIT : M_SETTINGS;
+    if (s_quick_open) return M_QUICK;  // closed by ui_update() unless the ready screen would show
     if (v->dock_face) return M_DOCK;
     switch (v->state) {
     case KT_STATE_RUNNING: return tick_before(lv_tick_get(), s_live_until) ? M_RUN_LIVE : M_RUN_LOCKED;
@@ -1294,6 +1562,8 @@ static void enter_mode(mode_t m)
 {
     const bool ready = m == M_READY, run = m == M_RUN_LOCKED || m == M_RUN_LIVE, alarm = m == M_ALARM;
     const bool dock = m == M_DOCK, off = m == M_OFF, set = m == M_SETTINGS, pick = m == M_PICK;
+    const bool quick = m == M_QUICK, qedit = m == M_QEDIT, qtile = m == M_QTILE, upd = m == M_UPDATE;
+    const bool wheel = pick || qtile;  // the minutes wheel: adding time, or a QUICK SET tile
 
     hold_reset();  // a half-held cancel never carries over to the next time the button shows
     s_repeat_until = lv_tick_get();
@@ -1312,21 +1582,22 @@ static void enter_mode(mode_t m)
     const bool glide_now = (paused && is_run_mode(s_mode)) || (is_run_mode(m) && s_mode == M_PAUSED);
     // START (touch or PWR): the tide rises in under the time, the ready controls fade.
     const bool starting = s_mode == M_READY && is_run_mode(m);
-    const bool had_chip = s_chip_sel >= 0;
     const bool dock_fade = (dock && s_mode == M_READY) || (ready && s_mode == M_DOCK);
     const int dock_opa = lv_obj_is_hidden(s_dock_num) ? 0 : lv_obj_get_style_opa(s_dock_num, 0);
     static lv_obj_t *const *const k_faders[] = {&s_hdr, &s_primary, &s_primary_lbl, &s_secondary, &s_pair, &s_unlock_hint,
-                                                &s_unlock_bar, &s_chips, &s_start, &s_ghost_hi, &s_ghost_lo, &s_chip_hl,
+                                                &s_unlock_bar, &s_quick_btn, &s_start, &s_ghost_hi, &s_ghost_lo,
                                                 &s_pause_line, &s_resume_hint, &s_id, &s_dock_num, &s_dock_batt,
                                                 &s_dock_tide};
     for (size_t i = 0; i < sizeof k_faders / sizeof k_faders[0]; i++) settle(*k_faders[i]);
     lv_anim_delete(s_digits, opa_cb);
     lv_obj_set_style_opa(s_digits, LV_OPA_COVER, 0);
     lv_anim_delete(s_drum, drum_off_cb);
-    lv_anim_delete(s_chip_hl, chip_hl_x_cb);
-    s_chip_sel = -2;
-    s_roll_dir = 0;
-    s_ready_shown = -1;
+    lv_anim_delete(s_drum, drum_roll_cb);
+    s_drum_roll = 0;
+    s_quick_sel = -2;
+    // Back from QUICK SET with a new time: it rolls in (in ui_update). Otherwise nothing rolls.
+    s_roll_dir = ready && s_mode == M_QUICK ? s_quick_roll : 0;
+    s_quick_roll = 0;
     lv_anim_delete(s_tide, tide_rise_cb);
     s_tide_rise = 1000;
     lv_anim_delete(s_pause_line, line_opa_cb);
@@ -1344,19 +1615,32 @@ static void enter_mode(mode_t m)
     show(s_ghost_hi, ready);
     show(s_ghost_lo, ready);
     show(s_drum, ready);
-    show(s_digits, !dock && !off && !set && !pick);
-    show(s_pick_band, pick);
-    show(s_roller, pick);
-    show(s_pick_fade[0], pick);
-    show(s_pick_fade[1], pick);
-    show(s_pick_note, pick);
-    show(s_pick_btn[0], pick);
-    show(s_pick_btn[1], pick);
+    show(s_digits, !dock && !off && !set && !wheel && !quick && !qedit && !upd);
+    for (int i = 0; i < QUICK_COUNT; i++) show(s_quick_tile[i], quick || qedit);
+    show(s_quick_back, quick);
+    show(s_qedit_btn[0], qedit);
+    show(s_qedit_btn[1], qedit);
+    show(s_pick_band, wheel);
+    show(s_roller, wheel);
+    show(s_pick_fade[0], wheel);
+    show(s_pick_fade[1], wheel);
+    show(s_pick_note, wheel);
+    show(s_pick_btn[0], wheel);
+    show(s_pick_btn[1], wheel);
+    if (wheel) lv_label_set_text(s_pick_lbl[1], qtile ? "SAVE" : "ADD");
     show(s_set_info, set);
-    for (int i = 0; i < APP_SET_COUNT; i++) show(s_set_row[i], set);
+    show(s_set_list, set);
+    show(s_upd_hint, upd);
+    show(s_upd_addr, upd);
+    show(s_upd_cap, upd);
+    show(s_upd_code, upd);
+    show(s_upd_bar, upd);
+    show(s_upd_msg, upd);
+    show(s_upd_ver, upd);
+    show(s_upd_back, upd);
+    if (set && s_mode != M_QEDIT && s_mode != M_UPDATE) lv_obj_scroll_to_y(s_set_list, 0, LV_ANIM_OFF);  // opened: from the top
     show(s_set_done, set);
-    show(s_chips, ready);
-    show(s_chip_hl, had_chip && (starting || dock));  // otherwise placed by chip_select()
+    show(s_quick_btn, ready);
     show(s_start, ready);
     show(s_unlock_hint, m == M_RUN_LOCKED);
     show(s_unlock_bar, m == M_RUN_LOCKED);
@@ -1452,12 +1736,13 @@ static void enter_mode(mode_t m)
         fade_in(s_hdr);  // "PAUSED" / "ready at ..." comes with the new state
     }
     for (size_t i = 0; i < CACHE_SLOTS; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
-    s_hdr_color = s_banner_color = NO_COLOR;
+    s_hdr_color = s_banner_color = s_upd_msg_color = NO_COLOR;
+    s_upd_fill_w = -1;
     s_blink = -1;
     if (starting) {
         s_tide_h = 0;  // the first ui_update gives the real height; until then, nothing
         glide_ex(s_tide, tide_rise_cb, 0, 1000, START_MS, 0, lv_anim_path_ease_out, NULL);
-        fade_out(s_chips);
+        fade_out(s_quick_btn);
         fade_out(s_start);
         fade_out(s_ghost_hi);
         fade_out(s_ghost_lo);
@@ -1470,7 +1755,7 @@ static void enter_mode(mode_t m)
     if (dock_fade) {
         // Use complementary opacities. A pickup during the fade starts at the current mix;
         // the charge line stays aligned with the two-tone number for the entire transition.
-        lv_obj_t *objects[] = {s_digits, s_id, s_hdr, s_ghost_hi, s_ghost_lo, s_chips, s_start,
+        lv_obj_t *objects[] = {s_digits, s_id, s_hdr, s_ghost_hi, s_ghost_lo, s_quick_btn, s_start,
                                s_dock_num, s_dock_batt, s_dock_tide};
         for (size_t i = 0; i < sizeof objects / sizeof objects[0]; i++) {
             lv_obj_t *o = objects[i];
@@ -1555,6 +1840,10 @@ void ui_create(const app_view_t *v)
     s_digits_w = -1;
     s_glide_digits = false;
     s_pick_open = false;
+    s_quick_open = false;
+    s_quick_roll = 0;
+    s_qedit = QE_OFF;
+    s_qedit_mark = -1;
     s_flooding = false;
     build(v);
     ui_update(v);
@@ -1581,6 +1870,16 @@ void ui_update(const app_view_t *v)
     if (s_pick_open && (v->state != s_pick_state || v->screen_off || lv_tick_get() - s_pick_touch >= PICK_IDLE_MS)) {
         pick_close();
     }
+    // QUICK SET lives on the ready screen: anything that would leave it (a start by PWR or
+    // BOOT, Settings, the dock face, the screen going dark) closes it, as does 10 s untouched.
+    if (s_quick_open && (v->screen_off || v->settings_open || v->dock_face ||
+                         (v->state != KT_STATE_IDLE && v->state != KT_STATE_SETTING && v->state != KT_STATE_DISMISSED) ||
+                         lv_display_get_inactive_time(NULL) >= QUICK_IDLE_MS)) {
+        quick_close();
+    }
+
+    if (!v->settings_open) s_qedit = QE_OFF;  // the editor lives inside Settings
+    for (int i = 0; i < QUICK_COUNT; i++) quick_label(i);
 
     const mode_t m = mode_for(v);
     if (m != s_mode) {
@@ -1603,14 +1902,12 @@ void ui_update(const app_view_t *v)
         if (hi > val) kt_format_duration(hi, buf, sizeof buf);
         else buf[0] = 0;
         set_text(s_ghost_lo, 2, buf);
-        // A chip tap: the new time rolls in from the side it sits on (larger below).
-        if (s_roll_dir && s_ready_shown >= 0 && val != s_ready_shown) {
+        // Back from QUICK SET: the new time rolls in from the side it sits on (larger below).
+        if (s_roll_dir) {
             glide_ex(s_digits, digits_ty_cb, s_roll_dir * ROLL_PX, 0, ROLL_MS, 0, lv_anim_path_ease_out, NULL);
             glide_ex(s_digits, opa_cb, LV_OPA_TRANSP, LV_OPA_COVER, ROLL_MS, 0, lv_anim_path_ease_out, NULL);
         }
         s_roll_dir = 0;
-        s_ready_shown = val;
-        chip_select(val);
         if (v->battery_empty) {
             snprintf(buf, sizeof buf, "EMPTY: PUT ON DOCK");
             hdr_color(C_WARN);
@@ -1724,14 +2021,77 @@ void ui_update(const app_view_t *v)
         for (int i = 0; i < APP_SET_COUNT; i++) set_text(s_set_val[i], 6 + i, app_setting_value((app_setting_t)i));
         break;
     }
+    case M_QUICK: {
+        s_quick_ready = v->ready_s;
+        quick_mark(v->ready_s);
+        set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : "QUICK SET");
+        hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
+        break;
+    }
+    case M_UPDATE: {
+        const hal_update_status_t *u = &v->update;
+        const bool up = u->phase == HAL_UPDATE_WAITING || u->phase == HAL_UPDATE_RECEIVING ||
+                        (u->phase == HAL_UPDATE_FAILED && u->address[0]);
+        set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : "FIRMWARE UPDATE");
+        hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
+        set_text(s_upd_hint, UPD_SLOT, up ? "ON A PHONE OR LAPTOP\nON THE SAME WI-FI, OPEN" : "");
+        if (up) snprintf(buf, sizeof buf, "http://%s", u->address);
+        else buf[0] = 0;
+        set_text(s_upd_addr, UPD_SLOT + 1, buf);
+        show(s_upd_cap, up);
+        set_text(s_upd_code, UPD_SLOT + 2, up ? u->code : "");
+        const bool recv = u->phase == HAL_UPDATE_RECEIVING || u->phase == HAL_UPDATE_RESTARTING;
+        show(s_upd_bar, recv);
+        const int32_t fill_w = recv ? (W - 44) * u->percent / 100 : 0;
+        if (fill_w != s_upd_fill_w) {
+            s_upd_fill_w = fill_w;
+            lv_obj_set_width(s_upd_fill, fill_w);
+        }
+        uint32_t msg_color = C_TEXT;
+        switch (u->phase) {
+        case HAL_UPDATE_JOINING: snprintf(buf, sizeof buf, "JOINING WI-FI..."); break;
+        case HAL_UPDATE_WAITING: snprintf(buf, sizeof buf, "WAITING FOR THE FILE"); break;
+        case HAL_UPDATE_RECEIVING: snprintf(buf, sizeof buf, "RECEIVING %d %%", u->percent); break;
+        case HAL_UPDATE_RESTARTING: snprintf(buf, sizeof buf, "DONE. RESTARTING..."); break;
+        case HAL_UPDATE_FAILED:
+            snprintf(buf, sizeof buf, "%s", u->message);
+            msg_color = C_WARN;
+            break;
+        default: buf[0] = 0; break;
+        }
+        set_text(s_upd_msg, UPD_SLOT + 3, buf);
+        if (msg_color != s_upd_msg_color) {
+            s_upd_msg_color = msg_color;
+            lv_obj_set_style_text_color(s_upd_msg, lv_color_hex(msg_color), 0);
+        }
+        snprintf(buf, sizeof buf, "NOW %s", u->version);
+        set_text(s_upd_ver, UPD_SLOT + 4, buf);
+        show(s_upd_back, !recv);  // an upload in progress cannot be left
+        break;
+    }
+    case M_QEDIT: {
+        quick_outline(s_qedit_mark);
+        set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : "EDIT QUICK SET");
+        hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
+        break;
+    }
+    case M_QTILE:
     case M_PICK: {
-        set_text(s_hdr, 3, pick_alarm() ? "SNOOZE" : "ADD TIME");
-        hdr_color(s_accent);
         const int32_t row = pick_centre_row();
         if (row != s_pick_centre) {
             if (s_pick_centre >= 0) click_tick();  // a detent as each row crosses the band
             s_pick_centre = row;
         }
+        if (m == M_QTILE) {
+            snprintf(buf, sizeof buf, "TILE %d", s_qedit_tile + 1);
+            set_text(s_hdr, 3, v->battery_empty ? "EMPTY: PUT ON DOCK" : fault ? fault : buf);
+            hdr_color(v->battery_empty || fault ? C_WARN : s_accent);
+            snprintf(buf, sizeof buf, "was %d min", app_quick_min(s_qedit_tile));
+            set_text(s_pick_note, 4, buf);
+            break;
+        }
+        set_text(s_hdr, 3, pick_alarm() ? "SNOOZE" : "ADD TIME");
+        hdr_color(s_accent);
         if (pick_alarm()) {
             snprintf(buf, sizeof buf, "alarm quiet while you choose");
         } else {
@@ -1754,7 +2114,8 @@ void ui_update(const app_view_t *v)
         s_wake_only = false;
     }
 
-    const bool banner = v->peer_id && !fault && !v->battery_empty && m != M_ALARM && m != M_SETTINGS && m != M_OFF;
+    const bool banner = v->peer_id && !fault && !v->battery_empty && m != M_ALARM && m != M_SETTINGS &&
+                        m != M_QEDIT && m != M_QTILE && m != M_UPDATE && m != M_OFF;
     show(s_banner, banner);
     if (banner) {
         if (v->peer_accent != s_banner_color) {

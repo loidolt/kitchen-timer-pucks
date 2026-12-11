@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100.0mm" height="35.0mm" viewBox="0 0 100.0 35.0">
+  <title>Kerf test, 3 mm basswood (red cut), t=2.75 kerf=0.15</title>
+  <g id="kerf-test-a" transform="translate(4.075 24.075) scale(1 -1)">
+    <path d="M-0.075 -0.075 L40.075 -0.075 L40.075 20.075 L31.925 20.075 L31.925 17.325 L24.075 17.325 L24.075 20.075 L15.925 20.075 L15.925 17.325 L8.075 17.325 L8.075 20.075 L-0.075 20.075 Z" fill="none" stroke="#FF0000" stroke-width="0.1"/>
+  </g>
+  <g id="kerf-test-b" transform="translate(47.225 24.075) scale(1 -1)">
+    <path d="M-0.075 -0.075 L40.075 -0.075 L40.075 17.325 L32.075 17.325 L32.075 20.075 L23.925 20.075 L23.925 17.325 L16.075 17.325 L16.075 20.075 L7.925 20.075 L7.925 17.325 L-0.075 17.325 Z" fill="none" stroke="#FF0000" stroke-width="0.1"/>
+  </g>
+</svg>

@@ -703,13 +703,25 @@ static void test_synth_volume_and_click(void)
     CHECK(soft < loud / 2);
     CHECK_EQ(silent, 0);
 
-    const kt_note_t click = {2400, 6};
+    const kt_note_t click = {2400, 6, 0};
     int peak;
     const size_t frames = render_all(&click, 1, 50, &peak);
     CHECK(frames <= 16000 * 10 / 1000);  // a 6 ms click stays a click, no bell tail
     CHECK(peak > 0);
 
-    const kt_note_t rest_only = {0, 200};
+    // Soft UI tones: the detent click stays a click, and a soft cue is no louder than the
+    // bell it replaced at the same volume.
+    const kt_note_t soft_click = {1400, 10, KT_NOTE_SOFT};
+    CHECK(render_all(&soft_click, 1, 12, &peak) <= 16000 * 12 / 1000);
+    CHECK(peak > 0);
+    const kt_note_t bell_cue = {1047, 130, 0}, soft_cue = {1047, 130, KT_NOTE_SOFT};
+    int bell_peak, soft_peak;
+    render_all(&bell_cue, 1, 50, &bell_peak);
+    render_all(&soft_cue, 1, 50, &soft_peak);
+    CHECK(soft_peak > 0);
+    CHECK(soft_peak <= bell_peak * 12 / 10);
+
+    const kt_note_t rest_only = {0, 200, 0};
     CHECK_EQ(render_all(&rest_only, 1, 100, &peak), 0);
 }
 

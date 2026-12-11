@@ -31,6 +31,7 @@ extern "C" {
 #define APP_CRITICAL_NOTICE_MS 3000   // then "EMPTY: PUT ON DOCK" shows this long before the puck goes off
 
 #define APP_SETTINGS_CLOSE_AFTER_MS (30 * 1000)
+#define APP_UPDATE_CLOSE_AFTER_MS (10 * 60 * 1000)  // FIRMWARE UPDATE page left untouched: stop serving
 #define APP_ALARM_HUSH_MS (15 * 1000)  // picker open over the alarm: quiet at most this long after the last touch
 #define APP_PAUSED_REMIND_EVERY_MS (60 * 1000)  // paused: a soft double note, while the screen is on
 #define APP_PEER_EXPIRE_MS (15 * 1000)       // no refresh from a peer: assume it stopped
@@ -38,6 +39,8 @@ extern "C" {
 #define APP_PEER_CHIME_FOR_MS (3 * 60 * 1000)
 
 typedef enum { APP_VOL_SOFT = 0, APP_VOL_NORMAL, APP_VOL_LOUD } app_volume_t;
+// Scales every screen level except the alarm and the empty-battery notice (app.c).
+typedef enum { APP_BRIGHT_LOW = 0, APP_BRIGHT_MEDIUM, APP_BRIGHT_HIGH } app_brightness_t;
 
 // On-device settings (persisted; override the provisioned defaults).
 typedef struct {
@@ -47,17 +50,26 @@ typedef struct {
     uint8_t volume;  // app_volume_t
     uint8_t auto_rotate;
     uint8_t peers;   // chime softly when another puck's alarm goes off
-    uint8_t reserved[2];
+    uint8_t brightness;  // app_brightness_t (version 2; was reserved, zero, in version 1)
+    uint8_t reserved[1];
 } app_settings_t;
 
+// Settings rows, in the order they are listed on screen.
 typedef enum {
-    APP_SET_CLOCK_24H,
     APP_SET_VOLUME,
+    APP_SET_BRIGHTNESS,
+    APP_SET_QUICK,       // opens the QUICK SET editor (the screen handles it; no value to cycle)
+    APP_SET_CLOCK_24H,
     APP_SET_FLIP,
     APP_SET_AUTO_ROTATE,
     APP_SET_PEERS,
+    APP_SET_UPDATE,      // opens the FIRMWARE UPDATE page (app_update_open)
     APP_SET_COUNT,
 } app_setting_t;
+
+// QUICK SET tiles: whole minutes, kept in ascending order, saved on the puck.
+#define APP_QUICK_COUNT 8
+#define APP_QUICK_MAX_MIN 120
 
 // Everything the screen needs to draw one frame.
 typedef struct {
@@ -84,6 +96,8 @@ typedef struct {
     bool wake_only;           // screen is on only for another puck's banner: touch and PWR just wake
     bool settings_open;
     app_settings_t settings;
+    bool update_open;         // Settings > FIRMWARE UPDATE
+    hal_update_status_t update;
     bool time_valid;
     int peer_id;              // another puck alarming: its id (banner), else 0
     uint32_t peer_accent;
@@ -101,6 +115,8 @@ void app_deinit(void);
 void app_send(kt_event_type_t type, int32_t arg);
 // Touch on a dark or dim screen: wake it, nothing else.
 void app_wake(void);
+// Any other touch the screen handles itself (scrolling a list): counts as interaction.
+void app_touch(void);
 // Start the time shown on the ready screen.
 void app_start_ready(void);
 // The add-time picker is open and being touched: counts as interaction. Over a ringing
@@ -115,6 +131,17 @@ void app_settings_close(void);
 void app_settings_cycle(app_setting_t which);  // toggle / next value; volume plays a preview
 const char *app_setting_label(app_setting_t which);
 const char *app_setting_value(app_setting_t which);
+
+// Settings > FIRMWARE UPDATE: start or stop serving the upload page. Closing is refused while
+// an upload is being written or the puck is about to restart.
+void app_update_open(void);
+void app_update_close(void);
+
+// QUICK SET times, minutes, ascending.
+int app_quick_min(int index);
+// Change one tile and save. The tiles re-sort; returns where the new time landed.
+int app_quick_set(int index, int minutes);
+void app_quick_reset(void);  // back to 4 8 10 15 20 30 45 60
 
 const kt_timer_t *app_timer(void);
 int32_t app_ready_s(void);

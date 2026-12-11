@@ -13,6 +13,10 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 <figcaption>Ready</figcaption>
 </figure>
 <figure markdown>
+![QUICK SET page](img/sim/quick_set.png)
+<figcaption>QUICK SET</figcaption>
+</figure>
+<figure markdown>
 ![Running, locked](img/sim/running_locked.png)
 <figcaption>Running, locked</figcaption>
 </figure>
@@ -48,7 +52,8 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 
 | Screen | When | Touch | PWR |
 |--------|------|-------|-----|
-| Ready | idle, setting, just dismissed | swipe the digits up/down (up = more): the column follows the finger and glides back onto the value when it lifts. Chips 1/3/5/10/15/30 set the time (the new time rolls in; an outline in the puck's colour marks the chip that matches and slides between them), START runs it. Chips and START dip under the finger | start the time shown (also during the 5 s "DONE" after a dismiss) |
+| Ready | idle, setting, just dismissed | swipe the digits up/down (up = more): the column follows the finger and glides back onto the value when it lifts. QUICK SET opens the page of preset times, START runs the time shown. Both dip under the finger | start the time shown (also during the 5 s "DONE" after a dismiss) |
+| QUICK SET | QUICK SET on the ready screen | eight big tiles, 4/8/10/15/20/30/45/60 MIN until changed in Settings; an outline in the puck's colour marks the one matching the time set. A tile sets that time and goes back to the ready screen (the new time rolls in from the side it sits on); it never starts it. BACK changes nothing. Closes by itself after 10 s untouched, or on anything that leaves the ready screen (dock face, Settings, screen off). A tap that registers twice cannot set the tile that appears under QUICK SET, nor reach START under BACK | start the time shown (closes it) |
 | Running, locked | timer running: at once after any start, and 8 s after the last touch | everything ignored except a swipe up from the bottom edge. Any touch lights the "swipe up to unlock" hint for 1.5 s | pause |
 | Running, unlocked | after the unlock swipe | PAUSE, +1 MIN, +5 MIN, MORE (picker) | pause |
 | Paused | paused | RESUME; HOLD TO CANCEL (1 s: the puck colour fills the button, turning the words black; let go early to keep the pause). The tide's line stays where the time stopped, grey, breathing slowly; the header counts the pause from the press (PAUSED 0:07, PAUSED 12:40, PAUSED 1h05); under the time, "resume now, ready at 6:42" moves later as the pause goes on (needs the clock) | resume |
@@ -56,7 +61,9 @@ Fonts: Barlow Condensed (SIL OFL, `assets/fonts/`), converted by `tools/gen_font
 | Add-time picker | MORE on either screen above | flick or drag the wheel of minutes (1 to 120); it coasts and settles on a row, with a click per row. Tap a row to jump to it. ADD adds the amount in the band (over the alarm: snoozes that long); CANCEL adds nothing. Opens on the last amount added (10 min at first). Closes by itself after 10 s untouched, or when the timer changes state. Over the alarm the chime stops while it is open, and comes back on CANCEL, when it closes by itself, or 15 s after the last touch at most | pause / dismiss (closes it) |
 | Dock face | idle on the dock for 10 s (the ready screen fades down as the number fades up, 0.6 s) | any touch wakes (a quick fade back) | wakes only |
 | Off | idle 2 min off the dock, 5 min on it; paused 10 min | may wake (not guaranteed: the CPU sleeps) | wakes only |
-| Settings | BOOT long press on the ready screen | tap a row to toggle / cycle; DONE | closes |
+| Settings | BOOT long press on the ready screen | the rows scroll (five and a sliver of the sixth in view, a thin bar on the right); tap a row to toggle / cycle; DONE stays put | closes |
+| Edit QUICK SET | QUICK SET TIMES in Settings | the eight tiles; tap one to change it. RESET puts back 4..60 at once; DONE returns to Settings. The tile just saved is outlined where it sorted to | closes Settings |
+| Edit a tile | a tile on Edit QUICK SET | the add-time wheel of minutes (1 to 120), opened on the tile's time, header TILE n, "was 15 min" under it. SAVE keeps the new time and re-sorts the tiles; CANCEL changes nothing | closes Settings |
 
 PWR long press (1.5 s) cancels a run or dismisses an alarm; on the ready screen it clears
 "rang at". BOOT short: +1 min while running/paused/alarming, otherwise starts the ready time.
@@ -111,12 +118,24 @@ Every other change of screen is instant.
 | Value above (smaller) | 54 | 56 px digits | empty at the minimum |
 | The time | 104 | 168 px digits (150 px from 10 h) | |
 | Value below (larger) | 238 | 56 px digits | empty at the maximum |
-| Chips | 292 | 6 x 51 x 58 px (4.0 x 4.6 mm), 6 px apart | set the time, never start it |
+| QUICK SET | 292 | 336 x 58 px (26.5 x 4.6 mm), grey outline | opens the preset page |
 | START | 360 | 336 x 78 px (26.5 x 6.1 mm) | |
 
 Every button dips under the finger (in by 3 px, its fill darker or lighter, an outlined one
 faintly tinted) and fires only if the finger lifts on it: a swipe that slides off does
 nothing (so the unlock swipe, done on the wrong screen, cannot start a timer).
+
+### QUICK SET page layout
+
+| Element | y | Size | Notes |
+|---------|---|------|-------|
+| Header: puck number, "QUICK SET" | 10 | 50 px band | in the puck's colour |
+| Tiles, 2 columns x 4 rows | 58 | 164 x 68 px (12.9 x 5.4 mm), 8 px apart | 56 px digits, "MIN" after them on the baseline |
+| BACK | 364 | 336 x 70 px | outlined |
+
+The preset tiles replaced a row of six 51 x 58 px chips (1/3/5/10/15/30) under the time:
+too small and too close together for a wet fingertip. Two taps to a preset, but each
+target is over twice the size.
 
 ### How times are written
 
@@ -139,6 +158,11 @@ most −59:59.
 | Paused, every 60 s while the screen is on (10 min) | the same soft note twice (E E) |
 | Each drum step, the unlock swipe | a faint click |
 
+Cues and clicks are soft, near-pure tones (G5 C6, C5, E5, a 1.4 kHz click) at about half
+the level of the first build, whose bell tones at 1.5–2.4 kHz sounded harsh on the small
+speaker. Alarm chimes keep the bell. The speaker stays powered for 2 s after a sound, so
+a run of clicks plays without the amplifier switching on for each one.
+
 A press on PWR changes state without anyone looking at the screen, and there are no
 haptics: the cue is the only feedback. The reminder exists because a timer paused by
 accident (a grip on the side button) would otherwise sit silent and never ring. Cues
@@ -156,16 +180,23 @@ switching itself off. Needs a valid clock.
 
 | Row | Values | Notes |
 |-----|--------|-------|
-| 24-HOUR CLOCK | ON / OFF | "ready at 18:42" vs "ready at 6:42" |
 | ALARM VOLUME | SOFT / NORMAL / LOUD | 60 / 85 / 100 % of the escalation schedule (linear amplitude, same on the device and in the simulator). Plays a preview |
+| BRIGHTNESS | LOW / MEDIUM / HIGH | 45 / 70 / 100 % of every level in the screen policy (never under 4 %); the alarm and the empty-battery notice stay full. Shows at once |
+| QUICK SET TIMES | › | opens Edit QUICK SET. Whole minutes 1..120, always in ascending order, saved apart from the other settings (key `quick`) |
+| 24-HOUR CLOCK | ON / OFF | "ready at 18:42" vs "ready at 6:42" |
 | FLIP TO PAUSE | ON / OFF | face down for 0.7 s: pauses a run, dismisses an alarm |
 | ROTATE SCREEN | ON / OFF | flips the screen when held upside down (verify on hardware) |
 | HEAR OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
+| FIRMWARE UPDATE | › | joins Wi-Fi and shows the address to open and a 4-digit code: see [Update over Wi-Fi](getting-started.md#update-over-wi-fi) |
 
 A failed timer or settings write shows CHANGES NOT SAVED. The puck retries every five seconds.
 A normal idle shutdown waits for a successful save. Critical battery shutdown still takes priority.
 
-Settings close after 30 s without a touch, or on any button.
+Settings close after 30 s without a touch (scrolling and the wheel count), or on any button;
+the QUICK SET editor closes with them, unsaved tile changes dropped. The FIRMWARE UPDATE page
+waits 10 min instead, keeps the puck fully awake while open, and cannot be left (BACK hidden,
+buttons ignored) while an upload is being written. Settings saved by
+older firmware (version 1) keep their values and start at HIGH brightness.
 When the battery gauge has no reading, the information line shows the puck and clock status.
 
 ## Chimes (core/src/chime.c)
@@ -211,6 +242,7 @@ the timers to work.
 | Battery nearly empty (under 3350 mV for 5 s, idle or paused, off the dock) | header says EMPTY: PUT ON DOCK for 3 s, then the puck switches off |
 | Battery under 15 %, off the dock | header says LOW BATTERY (ready and running) |
 
+The BRIGHTNESS setting scales these levels (alarm and empty notice excepted).
 Brightness goes up at once (a touch, the alarm) and comes down over about half a second.
 The three-second empty-battery notice also appears in Settings and lights an idle or
 paused screen that was dark. On a sleeping puck the first touch or PWR press still only
@@ -284,13 +316,14 @@ paused header, alarm reveal and 12 % dock brightness were retained for the board
   mockup had them above).
 - Paused digits are solid grey. The dock-face number uses the puck colour, with a
   brighter portion below the charge line.
-- Chips set the time; START or PWR then runs it. One extra tap, but a floury fingertip on
-  the wrong chip can't start a timer.
+- Presets (on the QUICK SET page) set the time; START or PWR then runs it. One extra tap,
+  but a floury fingertip on the wrong tile can't start a timer.
 - New screen: "Running, unlocked" (PAUSE, +1 MIN, +5 MIN).
 - Hours are written "1h10", not "1:10".
 - The alarm swells smoothly between the full colour and a darker shade, once a second (eased,
   no hard edge), not on/off.
 - A faint click sounds for each drum detent.
 - The drum steps half-way to the next detent (so the column, which follows the finger, is
-  never more than half a step off its value) and accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to
+  never more than half a step off its value). At a step the new value takes over where the
+  old one was drawn and eases into place over ~110 ms, so steps never show as a jump. It accelerates: a slow drag moves one step per ~36 px, and a quick flick counts up to
   4x. 5 min to 3 h takes about three flicks.

@@ -13,6 +13,8 @@ static unsigned s_users;
 static bool s_needs_park;
 static int64_t s_retry_us;
 
+#define STATION_USERS (RADIO_NTP | RADIO_OTA)
+
 static bool stack_up(void)
 {
     if (s_stack_up) return true;
@@ -51,7 +53,7 @@ bool radio_acquire(radio_user_t user)
         return false;
     }
     s_users |= user;
-    if (user == RADIO_NTP) s_needs_park = true;
+    if (user & STATION_USERS) s_needs_park = true;
     if (!s_started) {
         if (esp_wifi_start() != ESP_OK) {
             s_users &= ~user;
@@ -75,7 +77,7 @@ void radio_release(radio_user_t user)
 
 bool radio_sync_in_use(void)
 {
-    return (s_users & RADIO_NTP) != 0;
+    return (s_users & STATION_USERS) != 0;
 }
 
 void radio_service(void)

@@ -98,7 +98,7 @@ No hardware needed. Covered by the host tests.
 
 ## Phase 2: timer app (`firmware/app`), after Phase 0 passes
 
-- [ ] Boots to the ready screen: amber `1`, `5:00`, chips, START. Text crisp, nothing cut off
+- [ ] Boots to the ready screen: orange `1`, `5:00`, QUICK SET, START. Text crisp, nothing cut off
       at the edges.
 - [ ] Swipe the digits up: the time grows one step per ~1 cm, with a faint click, and the
       column of times follows the finger smoothly. Swipe down:
@@ -124,7 +124,7 @@ No hardware needed. Covered by the host tests.
 - [ ] 20 quick PWR taps on the ready screen after leaving it alone for a minute: every tap
       counts (start / pause / resume ...).
 - [ ] Let it run out: a line rises from the bottom and fills the screen (smooth, no tearing?), then the
-      screen is amber and swells darker and back; chimes get louder over 90 s.
+      screen is orange and swells darker and back; chimes get louder over 90 s.
       +5 MIN snoozes, DISMISS or PWR stops it. DISMISS: the line drops away to the ready screen; +5 MIN: the colour sinks into the tide.
       MORE stops the chime while the picker is open;
       CANCEL brings it straight back. Is the first, gentle chime audible from
@@ -168,8 +168,9 @@ From the [UX review](ui.md#ux-review).
 - [ ] The tide tint: visible at all at 70 %? If the panel crushes it to black, say so.
 - [ ] Set 1 h on the drum: it reads `1h00`, and `59:00` shows `1h00` as the next value.
 - [ ] Watch a timer count through 9:20, 9:19 ... 9:10: the digits stay in place.
-- [ ] With wet fingers, tap each chip five times and START five times. Count wrong chips,
-      missed taps and taps that register twice (a double tap on START must not add time).
+- [ ] With wet fingers, set each QUICK SET tile five times and tap START five times. Count
+      wrong tiles, missed taps and taps that register twice (a double tap on START must not
+      add time; a double tap on QUICK SET must not set 45 or 60 MIN; one on BACK must not start).
 - [ ] With wet fingers, set 7:00 and 1:30 with the drum. Note overshoot and whether a single
       step is easy to land.
 - [ ] Leave a few drops of water on a locked running screen for a minute: it stays locked.
@@ -210,6 +211,17 @@ From the [UX review](ui.md#ux-review).
 - [ ] Optional current measurements B.1–B.5 from [Power and time](power.md#b-current-optional-needs-a-multimeter).
 - [ ] Idle off the dock for 45 min: the puck switches itself off. PWR turns it back on.
       Does putting it on the dock also turn it on?
+- [ ] Firmware update over Wi-Fi ([Update over Wi-Fi](getting-started.md#update-over-wi-fi)):
+      Settings > FIRMWARE UPDATE shows an address and code within about 15 s. The page loads in a
+      browser. A wrong code is refused; three wrong codes change the code on screen.
+- [ ] Upload `build/puck.bin` from a change you can see (for example a bumped version). The bar
+      fills, the puck restarts, and after 20 s the monitor logs `new firmware confirmed`. Settings,
+      QUICK SET times and provisioning are unchanged.
+- [ ] Upload `firmware/bringup/build/bringup.bin`: refused as the wrong project. Upload a
+      truncated file (`head -c 500000 build/puck.bin > /tmp/half.bin`): refused, the puck keeps
+      running the old firmware.
+- [ ] Rollback: upload, then press reset within 20 s of the restart. The puck comes back on the
+      previous firmware (monitor: `running ... from ota_0` or `ota_1`, the one before).
 - [ ] Enable ROTATE SCREEN in Settings. Turn the puck upside down and test all four touch corners
       before and after panel sleep. The provisioned `auto_rotate` default applies until local settings are saved.
 
@@ -219,6 +231,11 @@ From the [UX review](ui.md#ux-review).
       them apart from the next room? Is the speaker loud and clean enough at LOUD?
 - [ ] BOOT long press on the ready screen opens settings. Each row toggles; ALARM VOLUME plays
       a preview. Settings stay after unplugging.
+- [ ] Settings list scrolls with a wet finger without toggling the row under it; HEAR OTHER
+      PUCKS is reachable. BRIGHTNESS LOW / MEDIUM / HIGH visibly dims at once; LOW is still
+      readable on the dock face in a bright kitchen; the alarm is full brightness on LOW.
+- [ ] QUICK SET TIMES: change a tile (e.g. 4 -> 13 MIN) and SAVE; it sorts into place.
+      QUICK SET on the ready screen shows it and sets it. Survives unplugging. RESET restores 4..60.
 - [ ] FLIP TO PAUSE on: put a running puck face down for a second: it pauses. Face down while
       it alarms: it dismisses. A quick tumble does nothing.
 - [ ] Alarm sync: two pucks, one on the dock. Let the other one's alarm go off (on the dock

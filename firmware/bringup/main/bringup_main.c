@@ -195,17 +195,24 @@ static void build_lcd(lv_obj_t *p)
     lv_obj_set_pos(b, lv_pct(7), 260);
 }
 
-// 1 px white frame around the whole screen, on the top layer: all four edges must be
-// visible. A missing column on one side means the x-gap is wrong.
+// Edge bands on the top layer: 4 px red at the very edge, then 4 px green, then 4 px
+// blue. The outermost colour visible on each edge says how many pixels that edge hides
+// (red: none, green: 1-4, blue: 5-8, none: more), so a wrong panel gap shows as one
+// side starting on a different colour than the other.
 static void build_frame(void)
 {
-    lv_obj_t *f = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(f);
-    lv_obj_set_size(f, BSP_LCD_H_RES, BSP_LCD_V_RES);
-    lv_obj_set_style_border_width(f, 1, 0);
-    lv_obj_set_style_border_color(f, lv_color_white(), 0);
-    lv_obj_set_style_border_opa(f, LV_OPA_COVER, 0);
-    lv_obj_set_clickable(f, false);
+    static const uint32_t band[] = {0xff0000, 0x00ff00, 0x0000ff};
+    for (int i = 0; i < 3; i++) {
+        const int inset = 4 * i;
+        lv_obj_t *f = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(f);
+        lv_obj_set_pos(f, inset, inset);
+        lv_obj_set_size(f, BSP_LCD_H_RES - 2 * inset, BSP_LCD_V_RES - 2 * inset);
+        lv_obj_set_style_border_width(f, 4, 0);
+        lv_obj_set_style_border_color(f, lv_color_hex(band[i]), 0);
+        lv_obj_set_style_border_opa(f, LV_OPA_COVER, 0);
+        lv_obj_set_clickable(f, false);
+    }
 }
 
 // ---- Touch --------------------------------------------------------------------------
@@ -214,11 +221,15 @@ static void build_frame(void)
 static lv_obj_t *s_dots[MAX_DOTS];
 static int s_dot_next;
 static lv_obj_t *s_touch_label;
+// Dots and targets live on a full-screen overlay on the top layer, so their positions are
+// plain screen pixels (a page's children are placed inside its padding, which would shift
+// them off the touch point). Shown only while the Touch page is active.
+static lv_obj_t *s_touch_overlay;
 static lv_coord_t s_min_x = 9999, s_min_y = 9999, s_max_x = -1, s_max_y = -1;
 
 static void touch_cb(lv_event_t *e)
 {
-    lv_obj_t *page = lv_event_get_current_target(e);
+    (void)e;
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
     if (pt.x < s_min_x) s_min_x = pt.x;
@@ -226,11 +237,9 @@ static void touch_cb(lv_event_t *e)
     if (pt.x > s_max_x) s_max_x = pt.x;
     if (pt.y > s_max_y) s_max_y = pt.y;
 
-    lv_area_t a;
-    lv_obj_get_coords(page, &a);
     lv_obj_t *d = s_dots[s_dot_next];
     if (!d) {
-        d = lv_obj_create(page);
+        d = lv_obj_create(s_touch_overlay);
         lv_obj_remove_style_all(d);
         lv_obj_set_size(d, 10, 10);
         lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
@@ -239,7 +248,7 @@ static void touch_cb(lv_event_t *e)
         lv_obj_set_clickable(d, false);
         s_dots[s_dot_next] = d;
     }
-    lv_obj_set_pos(d, pt.x - a.x1 - 5, pt.y - a.y1 - 5);
+    lv_obj_set_pos(d, pt.x - 5, pt.y - 5);
     s_dot_next = (s_dot_next + 1) % MAX_DOTS;
 
     lv_label_set_text_fmt(s_touch_label, "x %d  y %d\nseen x %d..%d  y %d..%d\n(screen %dx%d)", (int)pt.x,
@@ -247,12 +256,71 @@ static void touch_cb(lv_event_t *e)
                           BSP_LCD_H_RES, BSP_LCD_V_RES);
 }
 
+// Touch log: where each touch started and ended, in screen pixels, so the mapping can be
+// worked out from taps on the targets below without reading the screen.
+static lv_point_t s_touch_start;
+
+static void touch_pressed_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_get_point(lv_indev_active(), &s_touch_start);
+}
+
+static void touch_released_cb(lv_event_t *e)
+{
+    (void)e;
+    lv_point_t pt;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    ESP_LOGI(TAG, "touch: down %d,%d  up %d,%d  seen x %d..%d y %d..%d", (int)s_touch_start.x,
+             (int)s_touch_start.y, (int)pt.x, (int)pt.y, (int)s_min_x, (int)s_max_x, (int)s_min_y,
+             (int)s_max_y);
+}
+
+// Crosshair targets, numbered left to right, row by row. Rows 1-3: a 3 x 3 grid at 1/4,
+// 1/2 and 3/4 of the screen. Rows 4-6: the bottom band, where the controller's response
+// flattens out (taps on the bottom buttons read the same raw y), at y 368, 400 and 432.
+// Tap the centre of each.
+static void build_targets(void)
+{
+    static const int gx[3] = {BSP_LCD_H_RES / 4, BSP_LCD_H_RES / 2, BSP_LCD_H_RES * 3 / 4};
+    static const int gy[6] = {BSP_LCD_V_RES / 4, BSP_LCD_V_RES / 2, BSP_LCD_V_RES * 3 / 4, 368, 400, 432};
+    for (int i = 0; i < 18; i++) {
+        const int x = gx[i % 3], y = gy[i / 3];
+        for (int k = 0; k < 2; k++) {
+            lv_obj_t *bar = lv_obj_create(s_touch_overlay);
+            lv_obj_remove_style_all(bar);
+            lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_color(bar, lv_color_hex(i < 9 ? 0x00e5ff : 0xffd54f), 0);
+            lv_obj_set_size(bar, k ? 1 : 25, k ? 25 : 1);
+            lv_obj_set_pos(bar, x - (k ? 0 : 12), y - (k ? 12 : 0));
+            lv_obj_set_clickable(bar, false);
+        }
+        lv_obj_t *n = lv_label_create(s_touch_overlay);
+        lv_obj_set_style_text_font(n, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(n, lv_color_hex(i < 9 ? 0x00e5ff : 0xffd54f), 0);
+        lv_label_set_text_fmt(n, "%d", i + 1);
+        lv_obj_set_pos(n, x + 6, y - 18);
+        ESP_LOGI(TAG, "touch target %d at %d,%d", i + 1, x, y);
+    }
+}
+
 static void build_touch(lv_obj_t *p)
 {
     lv_obj_set_scrollable(p, false);
-    s_touch_label = label(p, &lv_font_montserrat_20, "Draw with a finger.\nTry all four edges and corners.");
+    s_touch_label = label(p, &lv_font_montserrat_20, "Tap yellow crosses 10-18, 3x each.\nThen draw along the edges.");
     lv_obj_align(s_touch_label, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_add_event_cb(p, touch_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(p, touch_pressed_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(p, touch_released_cb, LV_EVENT_RELEASED, NULL);
+
+    bsp_touch_log_raw = true;  // raw controller coordinates on the serial log too
+    s_touch_overlay = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_touch_overlay);
+    lv_obj_set_pos(s_touch_overlay, 0, 0);
+    lv_obj_set_size(s_touch_overlay, BSP_LCD_H_RES, BSP_LCD_V_RES);
+    lv_obj_set_clickable(s_touch_overlay, false);
+    lv_obj_set_hidden(s_touch_overlay, true);
+    build_targets();
 }
 
 // ---- Keys ---------------------------------------------------------------------------
@@ -336,7 +404,7 @@ static void build_power(lv_obj_t *p)
 static void beep_cb(lv_event_t *e)
 {
     const int vol = (int)(intptr_t)lv_event_get_user_data(e);
-    const board_note_t n[] = {{880, 400}};
+    const board_note_t n[] = {{880, 400, 0}};
     board_audio_play(n, 1, vol);
 }
 
@@ -344,7 +412,7 @@ static void chime_cb(lv_event_t *e)
 {
     (void)e;
     // E6 C6 G6: a placeholder three-note chime.
-    const board_note_t n[] = {{1319, 260}, {0, 60}, {1047, 260}, {0, 60}, {1568, 700}};
+    const board_note_t n[] = {{1319, 260, 0}, {0, 60, 0}, {1047, 260, 0}, {0, 60, 0}, {1568, 700, 0}};
     board_audio_play(n, sizeof n / sizeof n[0], 70);
 }
 
@@ -374,8 +442,8 @@ static const char *orientation(float ax, float ay, float az)
 {
     if (az > 0.8f) return "face UP";
     if (az < -0.8f) return "face DOWN";
-    if (ay < -0.6f) return "upright";
-    if (ay > 0.6f) return "upside down";
+    if (ay > 0.6f) return "upright";
+    if (ay < -0.6f) return "upside down";
     if (ax > 0.6f || ax < -0.6f) return "on its side";
     return "tilted";
 }
@@ -396,17 +464,89 @@ static void imu_refresh(void)
     const int64_t now = esp_timer_get_time() / 1000;
     if (jolt > 0.12f) s_motion_until = now + 700;
 
-    lv_label_set_text_fmt(s_imu_label, "x %+.2f g\ny %+.2f g\nz %+.2f g\n|a| %.2f g\n\n%s", ax, ay, az,
-                          sqrtf(ax * ax + ay * ay + az * az), orientation(ax, ay, az));
+    // LVGL's built-in printf has no float support (CONFIG_LV_USE_FLOAT is off): %f there
+    // desyncs the varargs and the %s reads a garbage pointer. Format with libc instead.
+    char buf[96];
+    snprintf(buf, sizeof buf, "x %+.2f g\ny %+.2f g\nz %+.2f g\n|a| %.2f g\n\n%s", ax, ay, az,
+             sqrtf(ax * ax + ay * ay + az * az), orientation(ax, ay, az));
+    lv_label_set_text(s_imu_label, buf);
     lv_label_set_text(s_imu_motion, now < s_motion_until ? "MOTION" : "still");
+
+    // Once a second on the serial log too, so readings can be taken while the screen faces
+    // down (or from the dock) without picking the puck up to look.
+    static int64_t s_imu_logged;
+    if (now - s_imu_logged >= 1000) {
+        s_imu_logged = now;
+        ESP_LOGI(TAG, "imu: x %+.3f y %+.3f z %+.3f |a| %.3f g  %s  %s", ax, ay, az,
+                 sqrtf(ax * ax + ay * ay + az * az), orientation(ax, ay, az),
+                 now < s_motion_until ? "MOTION" : "still");
+    }
     lv_obj_set_style_text_color(s_imu_motion, now < s_motion_until ? C_OK : C_DIM, 0);
+}
+
+static lv_obj_t *s_imu_cal;
+
+static void imu_cal_show(const char *status, lv_color_t color)
+{
+    float ox, oy, oz;
+    const bool saved = board_imu_calibration(&ox, &oy, &oz);
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s\noffsets %+.3f %+.3f %+.3f g%s", status, ox, oy, oz, saved ? "" : " (none)");
+    lv_label_set_text(s_imu_cal, buf);
+    lv_obj_set_style_text_color(s_imu_cal, color, 0);
+}
+
+// Runs one tick after the click so "keep still" is on screen during the ~1.6 s of sampling.
+static void imu_cal_run(lv_timer_t *t)
+{
+    (void)t;
+    const esp_err_t err = board_imu_calibrate_flat();
+    s_gx = s_gy = 0.0f;  // restart the motion filter on the new zero
+    s_gz = 1.0f;
+    if (err == ESP_OK) {
+        log_event("IMU calibrated");
+        imu_cal_show("Calibrated", C_OK);
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        imu_cal_show("Rejected: lay it flat, screen up, keep still", C_BAD);
+    } else {
+        imu_cal_show(esp_err_to_name(err), C_BAD);
+    }
+}
+
+static void imu_cal_cb(lv_event_t *e)
+{
+    (void)e;
+    imu_cal_show("Calibrating: keep still...", lv_color_white());
+    lv_timer_set_repeat_count(lv_timer_create(imu_cal_run, 50, NULL), 1);
+}
+
+static void imu_cal_reset_cb(lv_event_t *e)
+{
+    (void)e;
+    const esp_err_t err = board_imu_calibration_reset();
+    if (err == ESP_OK) log_event("IMU calibration cleared");
+    imu_cal_show(err == ESP_OK ? "Cleared: raw readings" : esp_err_to_name(err),
+                 err == ESP_OK ? C_DIM : C_BAD);
 }
 
 static void build_imu(lv_obj_t *p)
 {
     column(p);
-    s_imu_label = label(p, &lv_font_montserrat_32, "");
+    s_imu_label = label(p, &lv_font_montserrat_24, "");
     s_imu_motion = label(p, &lv_font_montserrat_48, "");
+
+    lv_obj_t *row = lv_obj_create(p);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_t *cal = button(row, "Calibrate flat", imu_cal_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_flex_grow(cal, 2);
+    lv_obj_t *reset = button(row, "Reset", imu_cal_reset_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_flex_grow(reset, 1);
+
+    s_imu_cal = label(p, &lv_font_montserrat_14, "");
+    imu_cal_show("Calibrate: lay flat, screen up, tap", C_DIM);
 }
 
 // ---- RTC ----------------------------------------------------------------------------
@@ -467,11 +607,12 @@ static void events_timer_cb(lv_timer_t *t)
         log_event(board_event_name(ev.type));
         if (ev.type == BOARD_EV_BOOT_LONG) next_page();
         if (ev.type == BOARD_EV_PWR_SHORT) {
-            const board_note_t n[] = {{1760, 60}};
+            const board_note_t n[] = {{1760, 60, 0}};
             board_audio_play(n, 1, 40);  // audible click confirms the press
         }
     }
     const uint32_t page = lv_tabview_get_tab_active(s_tv);
+    lv_obj_set_hidden(s_touch_overlay, page != PG_TOUCH);
     if (page == PG_KEYS) keys_refresh();
     if (page == PG_IMU) imu_refresh();
 }

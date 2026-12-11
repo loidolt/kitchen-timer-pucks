@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_pm.h"
 #include "esp_timer.h"
+#include "fw_update.h"
 #include "hal.h"
 #include "freertos/task.h"
 #include "lvgl.h"
@@ -45,7 +46,7 @@ static int64_t s_max_key_age_us;
 #define MOTION_REPORT_US (500 * 1000)
 #define POWER_PERIOD_US (2 * 1000 * 1000)
 
-static const uint32_t k_default_accents[4] = {0xFF9F1C, 0x2EC4B6, 0xE71D73, 0x7B61FF};
+static const uint32_t k_default_accents[4] = {0xFF6A12, 0x8BD5EE, 0xAE96D4, 0x3F8E43};
 
 // ---- power management -------------------------------------------------------------
 // Light sleep whenever nothing needs the CPU awake. It is blocked while docked (USB
@@ -87,7 +88,7 @@ static void hold(esp_pm_lock_handle_t lock, bool *held, bool want)
 static void pm_update(void)
 {
     const bool active = s_activity == HAL_ACT_ACTIVE;
-    hold(s_lock_awake, &s_awake_held, active || s_display_on || s_power.vbus || net_time_busy() || peers_busy());
+    hold(s_lock_awake, &s_awake_held, active || s_display_on || s_power.vbus || net_time_busy() || peers_busy() || fw_update_active());
     hold(s_lock_fast, &s_fast_held, active);
 }
 
@@ -202,6 +203,7 @@ static void load_puck_config(void)
     tzset();
     s_auto_rotate = s_cfg.auto_rotate;
     net_time_init(ssid, pass);
+    fw_update_init(ssid, pass);
     peers_init(s_cfg.id, s_cfg.accent_rgb, s_cfg.chime);
     if (!radio_prepare()) ESP_LOGW(TAG, "Wi-Fi stack not ready: no time sync or alarm sync");
     memset(pass, 0, sizeof pass);
@@ -332,10 +334,10 @@ static bool poll_imu(hal_input_t *out)
         return true;
     }
 
-    // Upside down (opt-in until the axis is confirmed on hardware). ASSUMPTION from the
-    // bring-up IMU page: upright reads y about -1 g, upside down y about +1 g.
+    // Upside down (opt-in). board_imu_read reports screen axes: upright reads y about
+    // +1 g, upside down about -1 g (measured on the bring-up IMU page, 2026-11-28).
     if (s_auto_rotate) {
-        const bool want = s_flipped ? s_gy > -0.6f : s_gy > 0.6f;
+        const bool want = s_flipped ? s_gy < 0.6f : s_gy < -0.6f;
         if (want != s_flipped) {
             s_flipped = want;
             board_display_flip(s_flipped);
@@ -362,7 +364,8 @@ void hal_service(void)
 {
     hal_power_t p;
     hal_power_get(&p);  // refreshes the cache at most every 2 s
-    net_time_poll(p.valid && p.vbus);
+    net_time_poll(p.valid && p.vbus && !fw_update_active());  // never during an update
+    fw_update_service();
     if (s_dump_requested) {
         blog_dump();
         TaskHandle_t input = xTaskGetHandle("input"), audio = xTaskGetHandle("audio");
@@ -495,9 +498,13 @@ void hal_display_set_on(bool on)
 
 void hal_audio_play(const hal_note_t *notes, size_t count, int volume)
 {
+#ifdef KT_TEST_MUTE
+    (void)notes, (void)count, (void)volume;
+    return;  // test build: silent (CMakeLists.txt KT_TEST_MUTE)
+#endif
     board_note_t buf[32];
     if (count > 32) count = 32;
-    for (size_t i = 0; i < count; i++) buf[i] = (board_note_t){notes[i].freq_hz, notes[i].dur_ms};
+    for (size_t i = 0; i < count; i++) buf[i] = notes[i];  // same type (kt_note_t), flags included
     board_audio_play(buf, count, volume);
 }
 

@@ -26,3 +26,8 @@ CONFIG_LV_FONT_DEFAULT_MONTSERRAT_20=y
 # Build for speed. LVGL draws in software; the default -Og makes every redraw several times
 # slower, which costs battery and makes the screen lag.
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# LVGL draw buffer: 368 x 40 lines x 2 bytes = 29 KB of internal DMA RAM (the BSP is
+# patched to allocate it there; see components/VENDORED.md). 100 lines (73.6 KB) left too
+# little internal RAM once Wi-Fi is up.
+CONFIG_BSP_DISPLAY_LVGL_BUF_HEIGHT=40

@@ -111,8 +111,19 @@ bool board_pmic_power_off(void);
 // ---- IMU (QMI8658) ----------------------------------------------------------------
 
 esp_err_t board_imu_init(void);
-// Acceleration in g. Returns false on I2C error.
+// Acceleration in g in screen axes (+x right, +y up, +z out of the screen), with the
+// saved calibration offsets subtracted. Returns false on I2C error.
 bool board_imu_read(float *ax, float *ay, float *az);
+
+// Zero-offset calibration. Lay the puck flat, screen up, and keep it still: averages
+// about 1.5 s of samples (blocks the caller), then stores offsets so it reads 0, 0, +1 g.
+// Offsets persist in the default NVS partition (namespace "imu"). Returns
+// ESP_ERR_INVALID_STATE if the puck is not flat or moved, ESP_FAIL on I2C error.
+esp_err_t board_imu_calibrate_flat(void);
+// Forget the stored offsets (back to raw readings).
+esp_err_t board_imu_calibration_reset(void);
+// Current offsets in g. Returns true if a saved calibration is in use.
+bool board_imu_calibration(float *ox, float *oy, float *oz);
 
 // ---- RTC (PCF85063) ---------------------------------------------------------------
 

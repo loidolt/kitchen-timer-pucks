@@ -1,6 +1,7 @@
 #include "kt/chime.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <string.h>
 
 #define C6 1047
@@ -13,10 +14,10 @@
 
 // Pentatonic, so any of them sound fine together when two pucks ring at once.
 static const kt_chime_t k_chimes[KT_CHIME_COUNT] = {
-    {"Rise", {{C6, 140}, {E6, 140}, {G6, 140}, {C7, 700}}, 4},        // even steps up
-    {"Ding-dong", {{E6, 450}, {C6, 900}}, 2},                         // slow doorbell
-    {"Cascade", {{A6, 110}, {G6, 110}, {E6, 110}, {C6, 800}}, 4},     // quick run down
-    {"Knock-knock", {{G6, 120}, {G6, 240}, {D7, 800}}, 3},            // da-da-DING
+    {"Rise", {{C6, 140, 0}, {E6, 140, 0}, {G6, 140, 0}, {C7, 700, 0}}, 4},        // even steps up
+    {"Ding-dong", {{E6, 450, 0}, {C6, 900, 0}}, 2},                         // slow doorbell
+    {"Cascade", {{A6, 110, 0}, {G6, 110, 0}, {E6, 110, 0}, {C6, 800, 0}}, 4},     // quick run down
+    {"Knock-knock", {{G6, 120, 0}, {G6, 240, 0}, {D7, 800, 0}}, 3},            // da-da-DING
 };
 
 const kt_chime_t *kt_chime(unsigned index)
@@ -24,10 +25,13 @@ const kt_chime_t *kt_chime(unsigned index)
     return &k_chimes[index % KT_CHIME_COUNT];
 }
 
-// Bell-like partials (ratios of a small struck bar/bell) and their levels.
+// Bell-like partials (ratios of a small struck bar/bell) and their levels. KT_NOTE_SOFT uses
+// the same ratios with only the fundamental and a faint octave.
 static const float k_ratio[KT_SYNTH_PARTIALS] = {1.0f, 2.0f, 2.76f, 5.40f};
 static const float k_level[KT_SYNTH_PARTIALS] = {1.0f, 0.45f, 0.30f, 0.12f};
+static const float k_level_soft[KT_SYNTH_PARTIALS] = {1.0f, 0.12f, 0.0f, 0.0f};
 #define LEVEL_SUM 1.87f
+#define LEVEL_SUM_SOFT 1.12f
 
 // Ring time from the note length: short notes are clicks, long notes ring like a bell.
 static float tau_ms(uint16_t dur_ms)
@@ -60,7 +64,11 @@ static void strike(kt_synth_t *s, const kt_note_t *n)
     memset(v, 0, sizeof(*v));
     const float sr = (float)s->sample_rate;
     const float tau = tau_ms(n->dur_ms) * sr / 1000.0f;
+    const bool soft = (n->flags & KT_NOTE_SOFT) != 0;
+    const float *level = soft ? k_level_soft : k_level;
+    const float level_sum = soft ? LEVEL_SUM_SOFT : LEVEL_SUM;
     for (int k = 0; k < KT_SYNTH_PARTIALS; k++) {
+        if (level[k] == 0.0f) continue;
         const float f = (float)n->freq_hz * k_ratio[k];
         if (f >= 0.45f * sr) continue;  // would alias: leave this partial silent
         const float w = 2.0f * (float)M_PI * f / sr;
@@ -68,10 +76,10 @@ static void strike(kt_synth_t *s, const kt_note_t *n)
         v->rot_im[k] = sinf(w);
         v->re[k] = 1.0f;
         v->im[k] = 0.0f;
-        v->amp[k] = k_level[k] / LEVEL_SUM;
+        v->amp[k] = level[k] / level_sum;
         v->decay[k] = expf(-(1.0f + 1.5f * (float)k) / tau);  // higher partials die faster
     }
-    v->attack = s->sample_rate / 500;  // 2 ms
+    v->attack = s->sample_rate / (soft ? 200 : 500);  // 5 ms soft, 2 ms bell
     v->life = life_ms(n->dur_ms) * s->sample_rate / 1000;
     v->active = 1;
 }

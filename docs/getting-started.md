@@ -74,9 +74,43 @@ rm -f firmware/app/sdkconfig firmware/bringup/sdkconfig
 
 ## Provision each puck
 
-Until a puck is provisioned it runs as puck 1 (amber), time zone UTC, no Wi-Fi time sync.
+Until a puck is provisioned it runs as puck 1 (orange), time zone UTC, no Wi-Fi time sync.
 Provision each puck (number, colour, chime, Wi-Fi, time zone): see
 [Provisioning a puck](power.md#provisioning-a-puck).
+
+## Update over Wi-Fi
+
+After the first USB flash, later firmware goes over Wi-Fi. Each puck has two app slots: an
+update writes the one not running, then the puck restarts into it.
+
+1. Build: `cd firmware/app && idf.py build`. The file is `firmware/app/build/puck.bin`.
+2. On the puck: long-press BOOT for Settings, scroll to **FIRMWARE UPDATE**. It joins the
+   provisioned Wi-Fi and shows an address and a 4-digit code. The puck must be on the ready
+   screen (no timer running).
+3. On a phone or laptop on the same Wi-Fi, open the address, pick `puck.bin`, type the code,
+   **Upload**. The puck shows the progress, then restarts (about 3 s).
+
+Or from the terminal (use the address and code on the screen):
+
+```bash
+curl --data-binary @firmware/app/build/puck.bin -H 'X-Code: 1234' http://192.168.1.42/update
+```
+
+The puck accepts only an ESP32-S3 image of this project (not the bring-up app) and checks its
+checksum before switching. Three wrong codes in a row and it shows a new one. The page closes
+after 10 min untouched, or with BACK or any button.
+
+The new firmware boots on trial. If it doesn't run for 20 s (it crashes or gets reset), the
+bootloader goes back to the previous firmware on the next boot. That includes a reset you do
+yourself in those 20 s.
+
+A USB flash always writes slot 0 and resets the choice, so `idf.py flash` still works as
+before. The settings, timer state and provisioning stay through either kind of update.
+
+!!! note "Security"
+    The page is plain HTTP and only runs while FIRMWARE UPDATE is open on the puck. The code
+    is the only check: anyone on your Wi-Fi who can see the screen could upload firmware.
+    Images are not signed.
 
 ## Next
 

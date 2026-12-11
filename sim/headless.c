@@ -8,12 +8,14 @@
 //   move X Y MS             while pressed: slide the finger to X Y over MS
 //   drag X1 Y1 X2 Y2 MS     finger moves in a straight line
 //   key NAME                any sim control: pwr, pwr_long, boot, dock, reset, ...
+//   set S                   set the ready time to S seconds (as the drum or QUICK SET would)
 //   keys NAME NAME          two controls in the same controller tick
 //   expect_remaining LO HI  fail unless the time left (s) is within LO..HI
 //   shot FILE.bmp           save the screen
 //   expect STATE            fail (exit 1) unless the timer is in STATE (idle, running, ...)
 //   expect_label TEXT       require a non-hidden label with this exact text on the active screen
 //   expect_poweroffs N      fail unless hal_power_off() has been called N times so far
+//   expect_brightness PCT   fail unless the screen was last set to this brightness
 //   expect_missed 0|1       fail unless the "an alarm rang out unanswered" mark is clear / set
 //   value                   print state, dial value and time left
 //   chimewav N FILE.wav     chime N at gentle / urgent / full volume, for listening
@@ -220,6 +222,12 @@ static void exec(char *cmd)
         }
         s_pressed = false;
         run_ms(80);
+    } else if (!strcmp(op, "set") && sscanf(rest, "%d", &a) == 1 && a > 0) {
+        // The ready time, as the drum or a QUICK SET tile would leave it (any length).
+        const kt_state_t st = app_timer()->state;
+        if (st == KT_STATE_IDLE || st == KT_STATE_DISMISSED) app_send(KT_EV_EDIT, 0);
+        app_send(KT_EV_SET_DURATION, a);
+        run_ms(60);
     } else if (!strcmp(op, "key") && sscanf(rest, "%255s", s) == 1) {
         if (!sim_control(s)) {
             printf("unknown key '%s'\n", s);
@@ -267,6 +275,13 @@ static void exec(char *cmd)
             s_failures++;
         } else {
             printf("ok   %d announces\n", sim_announce_count());
+        }
+    } else if (!strcmp(op, "expect_brightness") && sscanf(rest, "%d", &a) == 1) {
+        if (sim_brightness() != a) {
+            printf("FAIL expect brightness %d %%, got %d %%\n", a, sim_brightness());
+            s_failures++;
+        } else {
+            printf("ok   brightness %d %%\n", a);
         }
     } else if (!strcmp(op, "expect_poweroffs") && sscanf(rest, "%d", &a) == 1) {
         if (sim_power_off_count() != a) {
