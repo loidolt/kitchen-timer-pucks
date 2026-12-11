@@ -53,14 +53,29 @@ cp tools/pucks.example.csv tools/pucks.csv
 
 Fill in Wi-Fi and time zone (`tools/pucks.csv` is gitignored). Examples: `CET-1CEST,M3.5.0,M10.5.0/3`
 (Central Europe), `GMT0BST,M3.5.0/1,M10.5.0` (UK), `EST5EDT,M3.2.0,M11.1.0` (US Eastern),
-`PST8PDT,M3.2.0,M11.1.0` (US Pacific). Then, with the puck on USB:
+`PST8PDT,M3.2.0,M11.1.0` (US Pacific), `MST7MDT,M3.2.0,M11.1.0` (US Mountain).
+
+To keep Wi-Fi details out of the file, any cell can instead be an
+[OpenBao](https://openbao.org) reference, `bao:<path>#<field>`, which `provision.py` reads with
+`bao kv get` when it runs. For example, store them once:
+
+```bash
+bao kv put lra/pucks wifi_ssid='MyNetwork' wifi_pass=-
+```
+
+(`-` makes `bao` read the password from standard input, so it stays out of your shell
+history.) Then set the Wi-Fi columns to `bao:lra/pucks#wifi_ssid` and
+`bao:lra/pucks#wifi_pass`. Log in to OpenBao and set `BAO_ADDR` before provisioning.
+
+With the puck on USB:
 
 ```bash
 . ~/esp/esp-idf/export.sh && python tools/provision.py --puck 1 --port /dev/cu.usbmodem1101
 ```
 
 This writes only the `puck` partition: firmware and timer state stay. Reset the puck to
-apply. The Wi-Fi password is stored unencrypted on the puck.
+apply. The Wi-Fi password is stored unencrypted on the puck, and in the image file if you
+pass `--out`.
 
 ## Budget (estimates, to be replaced by measurements)
 
