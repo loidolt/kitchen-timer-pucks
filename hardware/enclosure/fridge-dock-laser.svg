@@ -3,10 +3,10 @@
   <title>Fridge dock front plate - laser artwork 1:1 (black = engrave, red = guide only)</title>
   <g id="guide" fill="none" stroke="#FF0000" stroke-width="0.1">
     <rect x="-54.400" y="-62.000" width="108.800" height="124.000" rx="4.0" ry="4.0"/>
-    <rect x="-47.400" y="5.000" width="38.400" height="46.000" rx="6.9" ry="6.9"/>
-    <rect x="-47.400" y="-51.000" width="38.400" height="46.000" rx="6.9" ry="6.9"/>
-    <rect x="9.000" y="5.000" width="38.400" height="46.000" rx="6.9" ry="6.9"/>
-    <rect x="9.000" y="-51.000" width="38.400" height="46.000" rx="6.9" ry="6.9"/>
+    <rect x="-47.400" y="5.000" width="38.400" height="46.000" rx="9.4" ry="9.4"/>
+    <rect x="-47.400" y="-51.000" width="38.400" height="46.000" rx="9.4" ry="9.4"/>
+    <rect x="9.000" y="5.000" width="38.400" height="46.000" rx="9.4" ry="9.4"/>
+    <rect x="9.000" y="-51.000" width="38.400" height="46.000" rx="9.4" ry="9.4"/>
     <circle cx="48.400" cy="-56.000" r="3.3"/>
     <circle cx="-48.400" cy="-56.000" r="3.3"/>
     <circle cx="48.400" cy="56.000" r="3.3"/>
