@@ -12,6 +12,16 @@ from `idf.py monitor`) and a note or photo of what you saw; attach them if you o
 - [ ] Capacity printed on the cell is 200 mAh.
 - [ ] Battery connector polarity matches the board marking (red to +) before plugging it in.
 
+## Pogo wiring (once per puck, before closing the cover)
+
+See [Power](hardware.md#power) for the header pads and the diode.
+
+- [ ] No continuity from the VBUS or GND header pad to the neighbouring 3V3 or TXD pad.
+- [ ] No wire end comes out on the display side of the header.
+- [ ] With a USB cable in the puck: VBUS pad to GND reads about 5 V, and the pogo centre to
+      ring reads about 0 V (the diode blocks it).
+- [ ] With 5 V on the pogo (centre +, ring −) and no USB cable: the VBUS pad reads about 4.6 V.
+
 ## Phase 0: bring-up app (`firmware/bringup`)
 
 A test app with one page per peripheral. Build it, then flash it the same way as the timer
@@ -66,7 +76,7 @@ Navigation: tap the tab names at the top, or long-press BOOT for the next page.
       during startup and after configuration, including the interval before firmware runs.
 - [ ] Off the dock: `VBUS out`, battery between 3500 and 4200 mV, percentage plausible.
 - [ ] On the dock: `VBUS in` appears in the log within about 1 s, charger says charging
-      (const current), VBUS about 5000 mV. Lift it: `VBUS out`.
+      (const current), VBUS about 4600 mV (5 V less the SS14 drop). Lift it: `VBUS out`.
 - [ ] After 15 min of charging, the cell is not warm to the touch.
 - [ ] Note the time from about 3.7 V to `done`. Expect about 2–2.5 h.
 - [ ] "Hold to power off" (long press): the screen goes dark. Then try **(a)** tapping PWR

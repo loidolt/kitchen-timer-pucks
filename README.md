@@ -68,7 +68,7 @@ ui/         app controller + Big Type screen, shared by firmware and simulator
 sim/        SDL desktop simulator, fake HAL, headless script runner
 firmware/   app/ (the timer), bringup/ (one test page per peripheral), components/
 tests/      host unit tests
-tools/      fonts, provisioning, battery log, docs screenshots
+tools/      fonts, provisioning, battery log, docs screenshots, slicing (slice.py)
 docs/       the docs site (mkdocs.yml)
 ```
 

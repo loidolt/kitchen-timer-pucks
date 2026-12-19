@@ -115,7 +115,29 @@ the ESP32 from deep sleep as the board ships.
 
 - The PCF85063 RTC is powered from `VCC-RTC` (AXP2101 RTCLDO), so it keeps time while the
   AXP2101 is "off", as long as the battery is connected. [SCH], [DOCS]
-- VBUS from the pogo connector goes to the AXP2101 `VBUS` pin. [SCH]
+- The USB-C socket's VBUS goes straight to the AXP2101 `VBUS` pin (37), with no diode or
+  switch between them. A TVS diode (TVS1, LTVS16H5.0ET5G) sits across VBUS and GND. CC1 and CC2
+  each have a 5.1 kΩ pull-down, so the board charges from a C-to-C cable too. [SCH]
+- **Pogo (dock) power** goes in at the factory header along the top edge of the board back,
+  not at the USB-C socket. The header holes are the schematic's test points. Its right-hand
+  end, seen from the back with USB-C on the left, reads `… RXD TXD GND 3V3 GND VBUS`. [SCH],
+  board silkscreen (photo 2026-12-19)
+
+  | Wire | Header pad | Schematic |
+  |------|------------|-----------|
+  | Pogo centre (+5 V) → SS14 anode, SS14 cathode → | **VBUS** (corner pad) | TP2 |
+  | Pogo ring (GND) → | **GND** (next to VBUS) | TP3 |
+
+  - The pad pitch is fine, about 1.27 mm (estimated from a photo). Use 28–30 AWG wire and a
+    fine tip. After soldering, check with a meter that VBUS and GND are not bridged to 3V3 or
+    TXD: 5 V on the 3V3 pad would damage the 3.3 V rail.
+  - Don't let the wire come out of the far side of the hole, because the display sits under the board.
+    Tin the wire, put it only partway into the hole (or lay it on the pad), and cut it flush.
+  - The SS14 stops the pogo contacts going live when a USB cable is plugged into the puck, and
+    blocks reverse polarity from a puck docked off-centre. It drops VBUS on the dock to about
+    4.6 V, which is still within the AXP2101's input range. Sleeve it in heatshrink and keep it
+    in the wire run near the pogo.
+  - Where the wires go in the cover: [enclosure README](https://github.com/loidolt/kitchen-timer-pucks/blob/main/hardware/enclosure/README.md#what-it-holds).
 - Battery: MX1.25 2-pin. [DOCS] The Waveshare wiki recommends a "3.85×24×28 400 mAh" cell,
   which is the same size the brief gives for a "~200 mAh" cell. **VERIFY** the capacity
   printed on the cell before choosing the charge current.

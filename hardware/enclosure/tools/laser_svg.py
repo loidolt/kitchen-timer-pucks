@@ -3,7 +3,7 @@
 Coordinates match the SolidCraft model (mm, X right, Y up, origin at plate
 centre); SVG flips Y. Two layers by colour:
   black  #000000  engrave (labels, spec text, ticks)
-  red    #FF0000  guide only (plate outline, pockets, screws, dots) - set to "ignore"
+  red    #FF0000  guide only (plate outline, pockets) - set to "ignore"
 """
 import sys
 from fontTools.ttLib import TTFont
@@ -19,7 +19,7 @@ hmtx = font["hmtx"]
 
 W, H = 108.8, 124.0
 R = 4.0
-pw, ph, gap_x, gap_y, m_bot, scr_in = 38.4, 46.0, 18.0, 10.0, 11.0, 6.0
+pw, ph, gap_x, gap_y, m_bot, row_in = 38.4, 46.0, 18.0, 10.0, 11.0, 6.0
 pitch_x, pitch_y = pw + gap_x, ph + gap_y
 bx = [-pitch_x / 2, pitch_x / 2]
 by1 = -H / 2 + m_bot + ph / 2
@@ -55,9 +55,9 @@ def rrect(cx, cy, w, h, r):
 
 eng = []  # engrave paths
 lab_h = 3.6
-top_y, bot_y = H / 2 - scr_in, -(H / 2 - scr_in)  # label and dot rows sit on the screw rows
+top_y, bot_y = H / 2 - row_in, -(H / 2 - row_in)  # label rows, 6 mm in from the top and bottom edges
 for name, x, y in [("01", bx[0], top_y), ("02", bx[1], top_y), ("03", bx[0], bot_y), ("04", bx[1], bot_y)]:
-    eng.append(text_path(name, x - 2.0, y, lab_h, spacing=0.3))
+    eng.append(text_path(name, x, y, lab_h, align="center", spacing=0.3))
 
 # spec text
 eng.append(text_path("TD-4  TIMER DOCK", 0.0, bot_y, 2.0, align="center", spacing=0.35))
@@ -86,10 +86,6 @@ guide = [rrect(0, 0, W, H, R)]
 for x in bx:
     for y in by:
         guide.append(rrect(x, y, pw, ph, 9.4))
-for sx_, sy_ in [(1, 1), (-1, 1), (1, -1), (-1, -1)]:
-    guide.append(f'<circle cx="{sx_ * (W / 2 - scr_in):.3f}" cy="{-sy_ * (H / 2 - scr_in):.3f}" r="3.3"/>')
-for x, y in [(bx[0] - 5, top_y), (bx[1] - 5, top_y), (bx[0] - 5, bot_y), (bx[1] - 5, bot_y)]:
-    guide.append(f'<circle cx="{x:.3f}" cy="{-y:.3f}" r="1.7"/>')
 
 svg = f'''<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="{W}mm" height="{H}mm" viewBox="{-W/2} {-H/2} {W} {H}">
