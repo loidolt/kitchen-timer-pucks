@@ -163,8 +163,7 @@ From the [UX review](ui.md#ux-review).
 - [ ] While the alarm rises, land a finger on DISMISS and hold past 0.4 s. It must keep
       ringing on lift. Repeat with a fresh press after 0.4 s. Try PWR during the rise and
       look for a flash as the line reverses.
-- [ ] At 3 m, identify running, paused and done without touching the puck. Repeat the
-      paused check while another puck's banner occupies the header.
+- [ ] At 3 m, identify running, paused and done without touching the puck.
 - [ ] During a normal low-battery rundown, check that the empty notice lights a sleeping
       panel in time to read it. On a second run, dock during the notice and check that
       the puck stays on.
@@ -198,8 +197,6 @@ From the [UX review](ui.md#ux-review).
       red-green colour blind to tell pucks 2 and 3 apart.
 - [ ] Screen off, press PWR once: how long until the screen is on? Does it feel like a
       swallowed press?
-- [ ] Another puck's alarm while this one runs or is paused: the banner replaces the top
-      line and the time stays fully visible.
 - [ ] With ROTATE SCREEN on, upside down: every touch lands under the finger, and the
       unlock swipe starts from the edge nearest you.
 
@@ -241,16 +238,12 @@ From the [UX review](ui.md#ux-review).
       them apart from the next room? Is the speaker loud and clean enough at LOUD?
 - [ ] BOOT long press on the ready screen opens settings. Each row toggles; ALARM VOLUME plays
       a preview. Settings stay after unplugging.
-- [ ] Settings list scrolls with a wet finger without toggling the row under it; HEAR OTHER
-      PUCKS is reachable. BRIGHTNESS LOW / MEDIUM / HIGH visibly dims at once; LOW is still
-      readable on the dock face in a bright kitchen; the alarm is full brightness on LOW.
+- [ ] Settings list scrolls with a wet finger without toggling the row under it; FIRMWARE
+      UPDATE is reachable. BRIGHTNESS LOW / MEDIUM / HIGH visibly dims at once; LOW is still
+      readable on the dock face in a bright kitchen; the alarm rings at the level the run had.
 - [ ] QUICK SET TIMES: change a tile (e.g. 4 -> 13 MIN) and SAVE; it sorts into place.
       QUICK SET on the ready screen shows it and sets it. Survives unplugging. RESET restores 4..60.
 - [ ] FLIP TO PAUSE on: put a running puck face down for a second: it pauses. Face down while
       it alarms: it dismisses. A quick tumble does nothing.
-- [ ] Alarm sync: two pucks, one on the dock. Let the other one's alarm go off (on the dock
-      or off it): the docked one chimes softly every 8 s and shows "PUCK n IS DONE" in that
-      puck's colour. Dismissing stops it within a few seconds.
-- [ ] Repeat during SNTP with the AP on channel 6 and the listener on channel 1. Record the
-      time to a banner and to its disappearance after dismissal, including a dismissal during sync.
-- [ ] With HEAR OTHER PUCKS off, nothing happens on the docked puck.
+- [ ] On battery, let a timer run out: the puck rings and keeps ringing (no restart, no
+      blank screen). Dock it with the monitor open: no `RESETLOG` line.

@@ -52,13 +52,6 @@ static quick_t s_quick;
 static const int k_bright_pct[3] = {45, 70, 100};
 #define BRIGHT_MIN_PCT 4  // the scaled dock face must stay readable
 
-typedef struct {
-    bool active;
-    int64_t first_ms, last_ms, next_chime_ms;
-} peer_t;
-static peer_t s_peer[5];  // index = puck id 1..4
-static int64_t s_next_announce_ms;
-#define ANNOUNCE_EVERY_MS 5000
 
 // ---- Chimes -------------------------------------------------------------------------
 // One recognisable pattern per puck (core/src/chime.c), louder and more often as the
@@ -138,36 +131,6 @@ static void run_paused_reminder(int64_t now)
     s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
 }
 
-// Another puck's alarm: its own chime, softly, every few seconds, for a few minutes.
-static void run_peer_sound(int64_t now)
-{
-    if (!s_set.peers || s_timer.state == KT_STATE_ALARMING) return;
-    for (int id = 1; id <= 4; id++) {
-        peer_t *p = &s_peer[id];
-        if (!p->active) continue;
-        if (now - p->last_ms > APP_PEER_EXPIRE_MS) {
-            p->active = false;  // lost its "stopped" message: give up quietly
-            continue;
-        }
-        if (now >= p->next_chime_ms && now - p->first_ms < APP_PEER_CHIME_FOR_MS) {
-            hal_peer_t info = {0};
-            const unsigned chime = hal_peer_get(id, &info) ? info.chime : (unsigned)(id - 1);
-            play_pattern(kt_chime(chime), 25, 1);
-            p->next_chime_ms = now + APP_PEER_CHIME_EVERY_MS;
-            return;  // one at a time
-        }
-    }
-}
-
-static int active_peer(void)
-{
-    if (!s_set.peers) return 0;
-    for (int id = 1; id <= 4; id++) {
-        if (s_peer[id].active) return id;
-    }
-    return 0;
-}
-
 static void run_alarm_sound(int64_t now)
 {
     if (s_timer.state != KT_STATE_ALARMING) return;
@@ -204,14 +167,10 @@ static void save(int64_t now)
 static void apply_result(unsigned r, int64_t now)
 {
     if (r & KT_R_PERSIST) save(now);
-    if (r & KT_R_ALARM_START) {
-        s_next_chime_ms = now;  // first chime right away
-        s_next_announce_ms = now;
-    }
+    if (r & KT_R_ALARM_START) s_next_chime_ms = now;  // first chime right away
     if (r & KT_R_ALARM_STOP) {
         s_hushed = false;
         hal_audio_stop();
-        hal_peer_announce(false);
     }
 }
 
@@ -249,7 +208,8 @@ static screen_t screen_policy(int64_t now, bool vbus)
 {
     const int64_t quiet = now - s_last_interaction_ms;
     switch (s_timer.state) {
-    case KT_STATE_ALARMING: return (screen_t){true, 100, false, false};
+    // The alarm keeps the level the run had: no jump to full when it rings.
+    case KT_STATE_ALARMING:
     case KT_STATE_RUNNING: return (screen_t){true, quiet < APP_RUN_DIM_AFTER_MS ? 100 : 70, false, false};
     case KT_STATE_PAUSED:
         // A forgotten pause must not hold the screen on until the battery is flat. The
@@ -269,9 +229,6 @@ static screen_t screen_policy(int64_t now, bool vbus)
         else if (quiet < APP_IDLE_OFF_AFTER_MS) sc = (screen_t){true, 35, false, false};
         else sc = (screen_t){false, 0, false, false};
     }
-    // Another puck is done: light up to show which one. Nobody asked this puck for
-    // anything, so it still counts as asleep: the first touch or press only wakes it.
-    if (active_peer() && (!sc.on || sc.dock_face)) return (screen_t){true, 60, false, true};
     return sc;
 }
 
@@ -281,7 +238,7 @@ static void apply_screen(const screen_t *sc)
         hal_display_set_on(sc->on);
         s_display_on = sc->on;
     }
-    // Brighter at once (a touch, the alarm, a wake); dimmer gently, a step per tick, so
+    // Brighter at once (a touch, a wake); dimmer gently, a step per tick, so
     // the dock face or the running dim settles in over about half a second instead of
     // the screen dropping in one frame.
     if (sc->on && sc->brightness != s_brightness) {
@@ -322,12 +279,6 @@ static void build_view(int64_t now)
     s_view.time_valid = hal_time_valid();
     s_view.missed_valid = s_timer.missed_ms != 0 && is_ready_state(s_timer.state) && hal_time_valid();
     if (s_view.missed_valid) hal_local_hm(s_timer.missed_ms, &s_view.missed_hour, &s_view.missed_min);
-    s_view.peer_id = active_peer();
-    s_view.peer_accent = 0x888888;
-    if (s_view.peer_id) {
-        hal_peer_t info;
-        if (hal_peer_get(s_view.peer_id, &info)) s_view.peer_accent = info.accent_rgb;
-    }
     hal_power_get(&s_view.power);
     s_view.low_battery = !s_view.power.vbus && s_view.power.battery_pct >= 0 &&
                          s_view.power.battery_pct < APP_LOW_BATTERY_PCT;
@@ -340,8 +291,8 @@ static void build_view(int64_t now)
     s_critical = critical;
     s_view.battery_empty = critical && lv_tick_get() - s_critical_since >= APP_CRITICAL_HOLD_MS;
     screen_t sc = screen_policy(now, s_view.power.vbus);
-    // The brightness setting scales every level but the alarm's (and the empty notice below).
-    if (sc.on && s_timer.state != KT_STATE_ALARMING && s_set.brightness < APP_BRIGHT_HIGH) {
+    // The brightness setting scales every level but the empty notice below.
+    if (sc.on && s_set.brightness < APP_BRIGHT_HIGH) {
         sc.brightness = LV_MAX(BRIGHT_MIN_PCT, sc.brightness * k_bright_pct[s_set.brightness] / 100);
     }
     if (s_view.battery_empty && !s_power_off_sent) {
@@ -412,22 +363,6 @@ static void handle_input(const hal_input_t *in, int64_t now)
     case HAL_IN_BOOT_LONG:
         if (!asleep && is_ready_state(s_timer.state)) s_settings_open = true;
         break;
-    case HAL_IN_PEER: {
-        const int id = abs((int)in->arg);
-        if (id < 1 || id > 4 || id == hal_puck_config()->id) break;
-        peer_t *p = &s_peer[id];
-        if (in->arg > 0) {
-            if (!p->active) {
-                p->first_ms = now;
-                p->next_chime_ms = now;
-            }
-            p->active = true;
-            p->last_ms = now;
-        } else {
-            p->active = false;
-        }
-        break;
-    }
     case HAL_IN_PWR_SHORT:
     case HAL_IN_BOOT_SHORT:
         if (asleep && s_timer.state != KT_STATE_ALARMING) break;  // first press only wakes
@@ -466,12 +401,6 @@ static void handle_input(const hal_input_t *in, int64_t now)
         s_last_interaction_ms += d;
         s_next_chime_ms += d;
         s_next_pause_remind_ms += d;
-        s_next_announce_ms += d;
-        for (int id = 1; id <= 4; id++) {
-            s_peer[id].first_ms += d;
-            s_peer[id].last_ms += d;
-            s_peer[id].next_chime_ms += d;
-        }
         break;
     }
     default: break;
@@ -517,11 +446,6 @@ static void tick_cb(lv_timer_t *t)
     if (s_settings_dirty && lv_tick_get() - s_settings_attempt >= SAVE_RETRY_MS) settings_save();
     run_alarm_sound(now);
     run_paused_reminder(now);
-    run_peer_sound(now);
-    if (s_timer.state == KT_STATE_ALARMING && now >= s_next_announce_ms) {
-        hal_peer_announce(true);  // repeated so pucks that dock later still hear it
-        s_next_announce_ms = now + ANNOUNCE_EVERY_MS;
-    }
     const int64_t settings_for = s_update_open ? APP_UPDATE_CLOSE_AFTER_MS : APP_SETTINGS_CLOSE_AFTER_MS;
     if (s_update_open && update_busy()) interacted(now);  // an upload in progress is not idleness
     if (s_settings_open && (now - s_last_interaction_ms > settings_for || !is_ready_state(s_timer.state))) close_settings();
@@ -558,7 +482,6 @@ static void tick_cb(lv_timer_t *t)
 static void settings_apply(void)
 {
     hal_set_auto_rotate(s_set.auto_rotate);
-    hal_peer_listen(s_set.peers);
 }
 
 static void quick_sort(void)
@@ -588,7 +511,6 @@ static void settings_load(void)
         .flip_gesture = cfg->flip_gesture,
         .volume = APP_VOL_NORMAL,
         .auto_rotate = cfg->auto_rotate,
-        .peers = 1,
         .brightness = APP_BRIGHT_HIGH,
     };
     app_settings_t saved;
@@ -660,7 +582,6 @@ void app_settings_cycle(app_setting_t which)
     case APP_SET_CLOCK_24H: s_set.clock_24h = !s_set.clock_24h; break;
     case APP_SET_FLIP: s_set.flip_gesture = !s_set.flip_gesture; break;
     case APP_SET_AUTO_ROTATE: s_set.auto_rotate = !s_set.auto_rotate; break;
-    case APP_SET_PEERS: s_set.peers = !s_set.peers; break;
     case APP_SET_BRIGHTNESS: s_set.brightness = (uint8_t)((s_set.brightness + 1) % 3); break;  // shows at once
     case APP_SET_VOLUME:
         s_set.volume = (uint8_t)((s_set.volume + 1) % 3);
@@ -682,7 +603,6 @@ const char *app_setting_label(app_setting_t which)
     case APP_SET_CLOCK_24H: return "24-HOUR CLOCK";
     case APP_SET_FLIP: return "FLIP TO PAUSE";
     case APP_SET_AUTO_ROTATE: return "ROTATE SCREEN";
-    case APP_SET_PEERS: return "HEAR OTHER PUCKS";
     case APP_SET_UPDATE: return "FIRMWARE UPDATE";
     default: return "";
     }
@@ -699,7 +619,6 @@ const char *app_setting_value(app_setting_t which)
     case APP_SET_CLOCK_24H: return s_set.clock_24h ? "ON" : "OFF";
     case APP_SET_FLIP: return s_set.flip_gesture ? "ON" : "OFF";
     case APP_SET_AUTO_ROTATE: return s_set.auto_rotate ? "ON" : "OFF";
-    case APP_SET_PEERS: return s_set.peers ? "ON" : "OFF";
     case APP_SET_VOLUME: return vol[s_set.volume < 3 ? s_set.volume : 1];
     default: return "";
     }
@@ -723,14 +642,13 @@ void app_init(void)
     // Once fallback recovery has paused a run, persist that decision even if
     // the clock becomes valid again before the user resumes it.
     if (s_timer.state == KT_STATE_PAUSED && snap.state == KT_STATE_RUNNING) save(now);
-    if (s_timer.state == KT_STATE_ALARMING) s_next_chime_ms = s_next_announce_ms = now;
+    if (s_timer.state == KT_STATE_ALARMING) s_next_chime_ms = now;
     s_next_pause_remind_ms = now + APP_PAUSED_REMIND_EVERY_MS;
     s_last_save_ms = now;
     s_settings_open = false;
     s_update_open = false;
     s_critical = false;
     s_hushed = false;
-    memset(s_peer, 0, sizeof s_peer);
     settings_load();
     interacted(now);
     s_brightness = -1;

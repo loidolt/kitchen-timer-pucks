@@ -34,7 +34,6 @@ charging dock.
 - Big, glove- and flour-friendly UI: swipe-drum time picker, big QUICK SET presets, one-button start
 - Absolute end-time timers that survive resets, brownouts and power-off (RTC + NVS)
 - Escalating synthesized bell chimes, a different pattern per puck
-- Alarm sync between pucks over ESP-NOW
 - Wi-Fi + SNTP time sync while docked, with automatic DST via POSIX TZ strings
 - Light sleep and auto power-off for a few hours of runtime on a 200 mAh cell
 - SDL desktop simulator and host unit tests, so most of it runs without a board
@@ -59,7 +58,7 @@ charging dock.
 | 1 Timer core | Done: state machine, time math, persistence, button gestures. 32 host tests pass |
 | 2 UI | Direction B "Big Type" built and passing the simulator smoke test. Ported: `firmware/app` builds. **Waiting for hardware test** |
 | 3 Power | Light sleep, SNTP while docked, provisioning, low-battery off, battery log, opt-in rotation. Builds; simulator-tested. **Waiting for hardware test** |
-| 4 Polish | Bell chimes per puck, settings screen, alarm sync over ESP-NOW, flip dwell. Builds; simulator-tested. **Waiting for hardware test** |
+| 4 Polish | Bell chimes per puck, settings screen, flip dwell. Builds; simulator-tested. **Waiting for hardware test** |
 
 ## Contributing
 

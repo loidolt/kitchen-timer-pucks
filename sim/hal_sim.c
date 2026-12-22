@@ -39,10 +39,8 @@ static bool s_display_on = true;
 static lv_obj_t *s_overlay;
 static hal_activity_t s_activity = HAL_ACT_ACTIVE;
 static int s_power_offs;
-static int s_announces;
 static int s_last_chime = -1;
-static bool s_peer_listen, s_peer_alarm[5], s_auto_rotate;
-static hal_peer_t s_peer_info[5];
+static bool s_auto_rotate;
 
 static SDL_AudioDeviceID s_audio;
 
@@ -207,18 +205,6 @@ bool sim_control(const char *n)
         s_brightness = 100;
         if (s_overlay) overlay_apply();
         app_init();
-    } else if (!strncmp(n, "peer_alarm", 10) || !strncmp(n, "peer_stop", 9) || !strcmp(n, "peer_toggle")) {
-        // Fake another puck: peer_alarm3 / peer_stop3 (default 2); messages only arrive
-        // while listening, as on the device.
-        const bool toggle = !strcmp(n, "peer_toggle");
-        const char *num = n + (n[5] == 'a' ? 10 : 9);
-        const int id = toggle ? 2 : (*num ? atoi(num) : 2);
-        if (id < 1 || id > 4) return false;
-        const bool on = toggle ? !s_peer_alarm[id] : n[5] == 'a';
-        s_peer_alarm[id] = on;
-        s_peer_info[id] = (hal_peer_t){.accent_rgb = k_accents[id - 1], .chime = (uint8_t)(id - 1)};
-        if (s_docked && s_peer_listen) push(HAL_IN_PEER, on ? id : -id);
-        else printf("[sim] peer %d message ignored: not listening\n", id);
     } else if (!strcmp(n, "clock_unset") || !strcmp(n, "clock_set")) {
         s_clock_valid = !strcmp(n, "clock_set");
         s_rtc_stopped = !s_clock_valid;
@@ -261,7 +247,6 @@ void sim_print_help(void)
            "  D      dock / undock    M  motion (pickup)\n"
            "  F      flip face down/up R  rotate 180\n"
            "  J      clock jump +60 s (SNTP correction)\n"
-           "  P      puck 2's alarm on / off (alarm sync)\n"
            "  N      BOOT long: settings (on the ready screen)\n"
            "  X      reset (brownout): restores from saved state\n"
            "  ] [ 0  time faster x4 / slower / real time\n"
@@ -348,11 +333,6 @@ bool hal_power_off(void)
     s_power_offs++;
     printf("[sim] power off requested\n");
     return true;
-}
-
-int sim_announce_count(void)
-{
-    return s_announces;
 }
 
 int sim_power_off_count(void)
@@ -467,25 +447,7 @@ bool hal_persist_save(const char *key, const void *buf, size_t len)
     return false;
 }
 
-// ---- HAL: other pucks -------------------------------------------------------------
-
-void hal_peer_announce(bool alarming)
-{
-    s_announces++;
-    printf("[sim] announce: alarm %s\n", alarming ? "going" : "stopped");
-}
-
-void hal_peer_listen(bool on)
-{
-    s_peer_listen = on;
-}
-
-bool hal_peer_get(int id, hal_peer_t *out)
-{
-    if (id < 1 || id > 4 || !s_peer_info[id].accent_rgb) return false;
-    *out = s_peer_info[id];
-    return true;
-}
+// ---- HAL: rotation ----------------------------------------------------------------
 
 void hal_set_auto_rotate(bool on)
 {

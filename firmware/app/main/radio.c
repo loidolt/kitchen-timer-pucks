@@ -10,10 +10,7 @@ static const char *TAG = "radio";
 
 static bool s_netif_ready, s_wifi_ready, s_stack_up, s_started;
 static unsigned s_users;
-static bool s_needs_park;
 static int64_t s_retry_us;
-
-#define STATION_USERS (RADIO_NTP | RADIO_OTA)
 
 static bool stack_up(void)
 {
@@ -53,16 +50,13 @@ bool radio_acquire(radio_user_t user)
         return false;
     }
     s_users |= user;
-    if (user & STATION_USERS) s_needs_park = true;
     if (!s_started) {
         if (esp_wifi_start() != ESP_OK) {
             s_users &= ~user;
             return false;
         }
         s_started = true;
-        s_needs_park = true;
-        esp_wifi_set_ps(WIFI_PS_NONE);  // reliable ESP-NOW reception; only used while docked or briefly
-        radio_park_channel();
+        esp_wifi_set_ps(WIFI_PS_NONE);  // only ever on the dock, where power is free
         ESP_LOGI(TAG, "on");
     }
     return true;
@@ -75,11 +69,6 @@ void radio_release(radio_user_t user)
     radio_service();
 }
 
-bool radio_sync_in_use(void)
-{
-    return (s_users & STATION_USERS) != 0;
-}
-
 void radio_service(void)
 {
     if (!s_started || esp_timer_get_time() < s_retry_us) return;
@@ -90,14 +79,5 @@ void radio_service(void)
         } else {
             s_retry_us = esp_timer_get_time() + 1000000;
         }
-    } else if (s_needs_park && !radio_sync_in_use()) {
-        radio_park_channel();
     }
-}
-
-void radio_park_channel(void)
-{
-    if (!s_started || radio_sync_in_use()) return;
-    s_needs_park = esp_wifi_set_channel(RADIO_PEER_CHANNEL, WIFI_SECOND_CHAN_NONE) != ESP_OK;
-    if (s_needs_park) s_retry_us = esp_timer_get_time() + 1000000;
 }

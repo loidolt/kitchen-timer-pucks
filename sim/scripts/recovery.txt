@@ -98,10 +98,3 @@ key jump_first
 key reset
 expect running
 key pwr_long
-key peer_alarm2
-expect_no_label PUCK 2 IS DONE
-key dock
-key peer_alarm2
-expect_label PUCK 2 IS DONE
-key peer_stop2
-expect_no_label PUCK 2 IS DONE

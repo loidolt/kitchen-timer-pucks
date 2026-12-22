@@ -51,7 +51,6 @@ typedef enum {
     HAL_IN_ROTATION,      // arg = hal_rotation_t the UI should use
     HAL_IN_TIME_JUMP,     // proposed wall clock correction, arg = signed milliseconds
     HAL_IN_BATTERY,       // battery/charge status changed; re-read hal_power_get()
-    HAL_IN_PEER,          // another puck: arg = +id alarm going, -id alarm stopped
 } hal_input_type_t;
 
 typedef struct {
@@ -161,21 +160,6 @@ bool hal_update_start(void);
 // Stop serving and leave Wi-Fi. Does nothing while RECEIVING or RESTARTING.
 void hal_update_stop(void);
 void hal_update_get(hal_update_status_t *out);
-
-// ---- Other pucks (phase 2 alarm sync, never needed for core function) -------------
-
-typedef struct {
-    uint32_t accent_rgb;
-    uint8_t chime;
-} hal_peer_t;
-
-// Tell the other pucks this puck's alarm is going (true) or stopped (false). The app
-// repeats `true` every few seconds while alarming so late listeners catch up.
-void hal_peer_announce(bool alarming);
-// Listen for other pucks' alarms (the device only listens while docked).
-void hal_peer_listen(bool on);
-// Colour and chime from the last message of puck `id`; false if never heard.
-bool hal_peer_get(int id, hal_peer_t *out);
 
 #ifdef __cplusplus
 }

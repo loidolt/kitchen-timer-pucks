@@ -145,38 +145,17 @@ expect running
 key pwr_long
 expect idle
 
-# Alarm sync: our alarm announces itself; another puck's alarm shows a banner
+# The alarm keeps the run's brightness: no jump to full when it rings
 value
 key pwr
 advance 601000
 expect alarming
-expect_announces_min 2
+expect_brightness 70
 key pwr
 expect dismissed
-wait 6000
-key peer_alarm3
-wait 1000
-expect_label PUCK 3 IS DONE
-expect_chime 2
-shot peer_banner.bmp
-key peer_stop3
-wait 200
-expect_no_label PUCK 3 IS DONE
-expect idle
-
-# The banner lights a sleeping puck, but the first PWR press or touch still only wakes it
-wait 20000
-key peer_alarm3
-wait 1000
-key pwr
-expect idle
-key peer_stop3
-wait 20000
-key peer_alarm3
-wait 1000
-tap 184 399
-expect idle
-key peer_stop3
+# (49780 ms: the length of the alarm-sync steps that used to be here. Later flick tests
+# depend on the phase, so keep it unless they are retuned.)
+wait 49780
 key pwr_long
 
 # Clock correction (SNTP): time left never changes, also with a press in the same tick
@@ -594,8 +573,8 @@ expect_remaining 3598 3600
 key pwr_long
 expect idle
 
-# Settings: BRIGHTNESS scales the screen (the list scrolls; DONE stays put). The alarm
-# would still be full; here Settings itself shows the level at once.
+# Settings: BRIGHTNESS scales the screen (the list scrolls; DONE stays put). Settings
+# itself shows the level at once.
 key boot_long
 wait 400
 expect_label QUICK SET TIMES
@@ -611,7 +590,7 @@ expect_setting BRIGHTNESS=HIGH
 expect_brightness 100
 drag 184 330 184 150 300
 wait 800
-expect_label HEAR OTHER PUCKS
+expect_label FIRMWARE UPDATE
 shot settings_scrolled.bmp
 drag 184 150 184 360 300
 wait 800

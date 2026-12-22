@@ -24,7 +24,6 @@ cmake -S sim -B build/sim -G Ninja && cmake --build build/sim
 | D | dock / undock |
 | M / F / R | motion / flip face-down / rotate 180° when enabled in Settings |
 | J | clock correction +60 s (SNTP) |
-| P | puck 2's alarm on / off (received on the dock when peer listening is enabled) |
 | N on the ready screen | settings |
 | X | reset (brownout): restores from saved state |
 | `]` `[` `0` | time 4x faster / slower / real time |

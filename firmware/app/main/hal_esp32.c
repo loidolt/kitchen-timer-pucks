@@ -10,13 +10,13 @@
 #include "board.h"
 #include "esp_log.h"
 #include "esp_pm.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "fw_update.h"
 #include "hal.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "net_time.h"
-#include "peers.h"
 #include "radio.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -36,7 +36,7 @@ static float s_gx, s_gy, s_gz;
 static int64_t s_imu_read_us, s_last_motion_us;
 static bool s_face_down, s_imu_primed, s_flipped;
 static int64_t s_face_down_since_us = -1;
-static bool s_peer_listen_wanted, s_peer_listening;
+static esp_reset_reason_t s_reset_reason;
 static int64_t s_max_key_age_us;
 
 #define FLIP_DWELL_US (700 * 1000)  // face down this long before it counts
@@ -88,7 +88,7 @@ static void hold(esp_pm_lock_handle_t lock, bool *held, bool want)
 static void pm_update(void)
 {
     const bool active = s_activity == HAL_ACT_ACTIVE;
-    hold(s_lock_awake, &s_awake_held, active || s_display_on || s_power.vbus || net_time_busy() || peers_busy() || fw_update_active());
+    hold(s_lock_awake, &s_awake_held, active || s_display_on || s_power.vbus || net_time_busy() || fw_update_active());
     hold(s_lock_fast, &s_fast_held, active);
 }
 
@@ -123,8 +123,33 @@ static void blog_save(void)
     if (!hal_persist_save("blog", s_blog, s_blog_n * sizeof(blog_entry_t))) ESP_LOGW(TAG, "battery log save failed");
 }
 
+// Last abnormal reset (brownout, panic, watchdog) and how many there have been in total.
+// Printed with the battery log.
+typedef struct {
+    uint8_t reason, count;
+} reset_log_t;
+
+static void reset_log_boot(void)
+{
+    s_reset_reason = esp_reset_reason();
+    const bool abnormal = s_reset_reason == ESP_RST_BROWNOUT || s_reset_reason == ESP_RST_PANIC ||
+                          s_reset_reason == ESP_RST_INT_WDT || s_reset_reason == ESP_RST_TASK_WDT ||
+                          s_reset_reason == ESP_RST_WDT;
+    if (!abnormal) return;
+    ESP_LOGW(TAG, "abnormal reset, reason %d%s", (int)s_reset_reason, s_reset_reason == ESP_RST_BROWNOUT ? " (brownout)" : "");
+    reset_log_t r = {0};
+    hal_persist_load("rst", &r, sizeof r);
+    r.reason = (uint8_t)s_reset_reason;
+    if (r.count < 255) r.count++;
+    hal_persist_save("rst", &r, sizeof r);
+}
+
 static void blog_dump(void)
 {
+    reset_log_t r;
+    if (hal_persist_load("rst", &r, sizeof r) && r.count) {
+        ESP_LOGW(TAG, "RESETLOG %u abnormal resets, last reason %u (9 = brownout, 4 = panic)", r.count, r.reason);
+    }
     size_t len = sizeof s_blog;
     if (!s_nvs || nvs_get_blob(s_nvs, "blog", s_blog, &len) != ESP_OK) return;
     const int n = (int)(len / sizeof(blog_entry_t));
@@ -204,8 +229,7 @@ static void load_puck_config(void)
     s_auto_rotate = s_cfg.auto_rotate;
     net_time_init(ssid, pass);
     fw_update_init(ssid, pass);
-    peers_init(s_cfg.id, s_cfg.accent_rgb, s_cfg.chime);
-    if (!radio_prepare()) ESP_LOGW(TAG, "Wi-Fi stack not ready: no time sync or alarm sync");
+    if (!radio_prepare()) ESP_LOGW(TAG, "Wi-Fi stack not ready: no time sync or firmware update");
     memset(pass, 0, sizeof pass);
     ESP_LOGI(TAG, "puck %d, accent #%06lX, chime %d, TZ %s, auto-rotate %d, Wi-Fi %s", s_cfg.id,
              (unsigned long)s_cfg.accent_rgb, s_cfg.chime, tz, s_auto_rotate, ssid[0] ? "set" : "none");
@@ -235,6 +259,7 @@ void hal_esp32_init(void)
     }
     ESP_LOGI(TAG, "RTC time %s", s_time_valid ? "valid" : "NOT valid (ready-at hidden until synced)");
 
+    reset_log_boot();
     blog_dump();
     pm_init();
     hal_power_t p;
@@ -358,7 +383,6 @@ static bool poll_imu(hal_input_t *out)
 
 static hal_input_t s_imu_event;
 static bool s_have_imu, s_dump_requested;
-static int64_t s_listen_retry_us;
 
 void hal_service(void)
 {
@@ -377,13 +401,6 @@ void hal_service(void)
     }
     blog_tick();
     radio_service();
-    peers_poll();
-    // Listen for other pucks only on the dock: the radio costs ~100 mA.
-    const bool listen = s_peer_listen_wanted && p.valid && p.vbus;
-    if (listen != s_peer_listening && (!listen || esp_timer_get_time() >= s_listen_retry_us)) {
-        if (peers_set_listen(listen)) s_peer_listening = listen;
-        else s_listen_retry_us = esp_timer_get_time() + 5000000;
-    }
     pm_update();
     s_have_imu = poll_imu(&s_imu_event);
 }
@@ -429,11 +446,6 @@ bool hal_input_poll(hal_input_t *out)
         *out = s_imu_event;
         return true;
     }
-    int peer;
-    if (peers_take(&peer)) {
-        *out = (hal_input_t){.type = HAL_IN_PEER, .arg = peer};
-        return true;
-    }
     return false;
 }
 
@@ -456,6 +468,19 @@ void hal_power_get(hal_power_t *out)
             .battery_mv = st.battery_mv,
         };
         s_power_read_us = now;
+        // One line when the charger or supply changes state, and every minute on USB (where
+        // somebody may be watching): enough to check a battery and its charging from the log.
+        static int64_t s_log_us;
+        static int s_log_key = -1;
+        const int key = st.vbus | st.battery << 1 | st.charger_state << 2;
+        if (st.ok && (key != s_log_key || (st.vbus && now - s_log_us > 60000000))) {
+            s_log_key = key;
+            s_log_us = now;
+            ESP_LOGI(TAG, "POWER usb %d (%d mV), sys %d mV, battery %s %d mV %d %%, charger state %d%s",
+                     st.vbus, st.vbus_mv, st.sys_mv, st.battery ? "present" : "ABSENT", st.battery_mv,
+                     st.battery_pct, st.charger_state,
+                     st.charge_done ? " (done)" : st.charging ? " (charging)" : "");
+        }
     }
     *out = s_power;
 }
@@ -528,22 +553,7 @@ bool hal_persist_save(const char *key, const void *buf, size_t len)
     return nvs_commit(s_nvs) == ESP_OK;
 }
 
-// ---- other pucks / rotation -------------------------------------------------------
-
-void hal_peer_announce(bool alarming)
-{
-    peers_announce(alarming);
-}
-
-void hal_peer_listen(bool on)
-{
-    s_peer_listen_wanted = on;
-}
-
-bool hal_peer_get(int id, hal_peer_t *out)
-{
-    return peers_get(id, out);
-}
+// ---- rotation ---------------------------------------------------------------------
 
 void hal_set_auto_rotate(bool on)
 {

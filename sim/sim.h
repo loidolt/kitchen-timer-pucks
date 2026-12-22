@@ -25,13 +25,11 @@ uint32_t sim_lv_tick(void);  // for lv_tick_set_cb
 // pwr pwr_long boot boot_long dock undock dock_toggle motion face_down face_up flip
 // rotate jump jump_back jump_first reset faster slower realtime battery_low battery_ok
 // battery_unknown clock_unset clock_set
-// peer_alarmN peer_stopN peer_toggle (another puck's alarm, N = 1..4)
 bool sim_control(const char *name);
 
 int sim_speed(void);
 int sim_power_off_count(void);  // hal_power_off() calls so far
 int sim_brightness(void);       // last hal_display_set_brightness(), 0..100
-int sim_announce_count(void);  // hal_peer_announce() calls so far
 int sim_last_chime(void);      // most recent factory chime, -1 after a stop or cue
 void sim_status(char *buf, size_t n);
 void sim_print_help(void);

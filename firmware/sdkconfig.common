@@ -15,6 +15,11 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions.csv"
 # The board's USB-C goes straight to the ESP32-S3 (GPIO19/20): log over USB Serial/JTAG.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
+# LVGL allocates from the system heap (internal RAM + 8 MB PSRAM), as the simulator does. Its
+# built-in 64 KB pool ran out once the UI grew: the alarm's scaled DISMISS label could not get
+# its transform buffer, LVGL wrote through the NULL and the puck restarted in a loop.
+CONFIG_LV_USE_CLIB_MALLOC=y
+
 # LVGL fonts
 CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_20=y

@@ -20,7 +20,6 @@ Features:
 - Big, glove- and flour-friendly UI: swipe-drum time picker, preset chips, one-button start
 - Absolute end-time timers that survive resets, brownouts and power-off (RTC + NVS)
 - Escalating synthesized bell chimes, a different pattern per puck
-- Alarm sync between pucks over ESP-NOW
 - Wi-Fi + SNTP time sync while docked, with automatic DST via POSIX TZ strings
 - Light sleep and auto power-off for a few hours of runtime on a 200 mAh cell
 - SDL desktop simulator and host unit tests, so most of it runs without a board

@@ -114,7 +114,6 @@ static lv_obj_t *s_pair, *s_pair_btn[3], *s_pair_lbl[3], *s_dismiss, *s_dismiss_
 static lv_obj_t *s_dock_num, *s_dock_batt, *s_dock_tide, *s_shield;
 static int32_t s_dock_level = H;  // dock face: y of the charge line (H: none)
 static lv_obj_t *s_set_info, *s_set_list, *s_set_row[APP_SET_COUNT], *s_set_val[APP_SET_COUNT], *s_set_done;
-static lv_obj_t *s_banner, *s_banner_lbl;
 // FIRMWARE UPDATE page: the address to open, the code the page asks for, progress, BACK.
 static lv_obj_t *s_upd_hint, *s_upd_addr, *s_upd_cap, *s_upd_code, *s_upd_bar, *s_upd_fill, *s_upd_msg, *s_upd_ver;
 static lv_obj_t *s_upd_back;
@@ -184,13 +183,13 @@ static char s_cache[6 + APP_SET_COUNT + 5][48];
 // Last colours written by ui_update(). LVGL repaints an object on every style write, even
 // when the value is unchanged, so anything set per tick goes through these.
 #define NO_COLOR 0xFFFFFFFFu
-static uint32_t s_hdr_color, s_banner_color;
+static uint32_t s_hdr_color;
 static int s_blink;  // alarm swell: -1 = not started yet
 static int s_digits_small, s_alarm_tight, s_hint_lit;  // -1 = not applied yet
 static uint32_t s_alarm_since, s_hint_until;
 static uint32_t s_repeat_until;
 static lv_point_t s_repeat_point;
-static bool s_wake_only;  // ready screen lit only for another puck's banner: touch just wakes
+static bool s_wake_only;  // ready screen lit only for the empty-battery notice: touch just wakes
 
 // ---- small helpers ----------------------------------------------------------------
 
@@ -1111,16 +1110,6 @@ static void build(const app_view_t *v)
     lv_label_set_text(ul, "BACK");
     lv_obj_add_event_cb(s_upd_back, update_back_cb, LV_EVENT_CLICKED, NULL);
 
-    // Another puck's alarm: a pill in that puck's colour, in place of the header, so it
-    // never covers this puck's time.
-    s_banner = box(s_root);
-    lv_obj_set_pos(s_banner, 16, 4);
-    lv_obj_set_size(s_banner, W - 32, 44);
-    lv_obj_set_style_radius(s_banner, 22, 0);
-    lv_obj_set_style_bg_opa(s_banner, LV_OPA_COVER, 0);
-    s_banner_lbl = label(s_banner, &kt_text_26, 0x000000);
-    lv_obj_center(s_banner_lbl);
-
     s_shield = box(lv_layer_top());
     lv_obj_set_size(s_shield, W, H);
     lv_obj_set_clickable(s_shield, true);
@@ -1736,7 +1725,7 @@ static void enter_mode(mode_t m)
         fade_in(s_hdr);  // "PAUSED" / "ready at ..." comes with the new state
     }
     for (size_t i = 0; i < CACHE_SLOTS; i++) snprintf(s_cache[i], sizeof s_cache[i], "\x01");  // force fresh text
-    s_hdr_color = s_banner_color = s_upd_msg_color = NO_COLOR;
+    s_hdr_color = s_upd_msg_color = NO_COLOR;
     s_upd_fill_w = -1;
     s_blink = -1;
     if (starting) {
@@ -2106,24 +2095,12 @@ void ui_update(const app_view_t *v)
     default: break;
     }
 
-    // A banner or a battery notice can light a sleeping screen. The first touch just wakes.
+    // The battery notice can light a sleeping screen. The first touch just wakes.
     if (m == M_READY || m == M_PAUSED) {
         s_wake_only = v->wake_only;
         show(s_shield, s_wake_only);
     } else {
         s_wake_only = false;
-    }
-
-    const bool banner = v->peer_id && !fault && !v->battery_empty && m != M_ALARM && m != M_SETTINGS &&
-                        m != M_QEDIT && m != M_QTILE && m != M_UPDATE && m != M_OFF;
-    show(s_banner, banner);
-    if (banner) {
-        if (v->peer_accent != s_banner_color) {
-            s_banner_color = v->peer_accent;
-            lv_obj_set_style_bg_color(s_banner, lv_color_hex(v->peer_accent), 0);
-        }
-        snprintf(buf, sizeof buf, "PUCK %d IS DONE", v->peer_id);
-        set_text(s_banner_lbl, 5, buf);
     }
 }
 

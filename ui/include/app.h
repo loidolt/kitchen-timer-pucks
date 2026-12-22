@@ -34,12 +34,9 @@ extern "C" {
 #define APP_UPDATE_CLOSE_AFTER_MS (10 * 60 * 1000)  // FIRMWARE UPDATE page left untouched: stop serving
 #define APP_ALARM_HUSH_MS (15 * 1000)  // picker open over the alarm: quiet at most this long after the last touch
 #define APP_PAUSED_REMIND_EVERY_MS (60 * 1000)  // paused: a soft double note, while the screen is on
-#define APP_PEER_EXPIRE_MS (15 * 1000)       // no refresh from a peer: assume it stopped
-#define APP_PEER_CHIME_EVERY_MS (8 * 1000)
-#define APP_PEER_CHIME_FOR_MS (3 * 60 * 1000)
 
 typedef enum { APP_VOL_SOFT = 0, APP_VOL_NORMAL, APP_VOL_LOUD } app_volume_t;
-// Scales every screen level except the alarm and the empty-battery notice (app.c).
+// Scales every screen level except the empty-battery notice (app.c).
 typedef enum { APP_BRIGHT_LOW = 0, APP_BRIGHT_MEDIUM, APP_BRIGHT_HIGH } app_brightness_t;
 
 // On-device settings (persisted; override the provisioned defaults).
@@ -49,7 +46,7 @@ typedef struct {
     uint8_t flip_gesture;
     uint8_t volume;  // app_volume_t
     uint8_t auto_rotate;
-    uint8_t peers;   // chime softly when another puck's alarm goes off
+    uint8_t unused;  // was "hear other pucks"; kept so saved settings keep their layout
     uint8_t brightness;  // app_brightness_t (version 2; was reserved, zero, in version 1)
     uint8_t reserved[1];
 } app_settings_t;
@@ -62,7 +59,6 @@ typedef enum {
     APP_SET_CLOCK_24H,
     APP_SET_FLIP,
     APP_SET_AUTO_ROTATE,
-    APP_SET_PEERS,
     APP_SET_UPDATE,      // opens the FIRMWARE UPDATE page (app_update_open)
     APP_SET_COUNT,
 } app_setting_t;
@@ -93,14 +89,12 @@ typedef struct {
     bool save_failed;         // reset recovery is degraded until a retry succeeds
     bool low_battery;         // off the dock and under APP_LOW_BATTERY_PCT
     bool battery_empty;       // about to switch off: say so
-    bool wake_only;           // screen is on only for another puck's banner: touch and PWR just wake
+    bool wake_only;           // screen is on only for the empty-battery notice: touch and PWR just wake
     bool settings_open;
     app_settings_t settings;
     bool update_open;         // Settings > FIRMWARE UPDATE
     hal_update_status_t update;
     bool time_valid;
-    int peer_id;              // another puck alarming: its id (banner), else 0
-    uint32_t peer_accent;
     int shift_x, shift_y;     // burn-in pixel shift
     hal_power_t power;
     const hal_puck_config_t *puck;

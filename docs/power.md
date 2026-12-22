@@ -4,7 +4,7 @@
 
 | State | Screen | CPU | Polling | Leaves it |
 |-------|--------|-----|---------|-----------|
-| On the dock | per [screen policy](ui.md#screen-policy-appc) | awake, no light sleep (power is free; USB console works); radio on to hear other pucks (setting HEAR OTHER PUCKS) | buttons 20 Hz / 10 Hz idle | lifting it |
+| On the dock | per [screen policy](ui.md#screen-policy-appc) | awake, no light sleep (power is free; USB console works) | buttons 20 Hz / 10 Hz idle | lifting it |
 | Interacting / alarm | on | awake, 240 MHz | 20 Hz | 30 s without touch or press; an alarm left alone gives up after 1 h |
 | Timer running, nobody touching | on, 70 % | awake at 40 MHz (no light sleep while the screen is on, see below) | 20 Hz | timer ends, touch, press |
 | Paused, nobody touching | 70 %, off at 10 min | as running; light sleep once the screen is off | 20 Hz, 10 Hz idle | touch, PWR, pickup; off the dock the puck switches off at 45 min |
@@ -35,7 +35,7 @@ port's 5 ms periodic timer, which would wake the chip 200 times a second.
 - The RTC (PCF85063) holds UTC and keeps running while the puck is off, powered from the
   battery through the AXP2101. Boot loads it into the system clock.
 - Docked with Wi-Fi provisioned: 5 s after boot, then every 6 h, the puck joins Wi-Fi, asks
-  `pool.ntp.org`, updates the RTC and releases its Wi-Fi lease. Docked peer listening keeps the radio on. On failure it
+  `pool.ntp.org`, updates the RTC and releases its Wi-Fi lease. The radio never starts off the dock. On failure it
   retries every 10 min while docked. Lifting the puck mid-sync abandons it.
 - The clock step is applied on the UI thread, in the same tick that shifts the timers'
   stored end times in milliseconds. Firmware holds the RTC stopped until the rebased timer is

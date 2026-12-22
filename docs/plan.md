@@ -31,7 +31,7 @@ Status: Phases 0–4 coded, built and simulator-tested; awaiting hardware testin
 | Auto-rotation | 180° by mirroring panel + touch, opt-in (`auto_rotate`) until verified | Axis sign and panel offset unknown without hardware |
 | Chimes | Bell synth in core (shared by device and simulator), four pentatonic patterns differing in contour and rhythm | Recognisable by ear; you can listen before the board arrives |
 | Settings | On-device screen (BOOT long press); saved in NVS, overriding provisioning | Changeable without a laptop |
-| Alarm sync | ESP-NOW broadcast on channel 1; only docked pucks listen; radio shared with SNTP via radio.c | The receive radio is too expensive on battery |
+| Alarm sync | Removed. It was an ESP-NOW broadcast when an alarm started | Dropped to keep the radio off away from the dock. (The reboot loop at alarm start that prompted this turned out to be LVGL running out of its 64 KB pool, fixed by `CONFIG_LV_USE_CLIB_MALLOC`) |
 | Fonts | Barlow Condensed (OFL) → LVGL bitmaps, 4 bpp, uncompressed. Digits only at the big sizes | LVGL can't read compressed fonts without an extra config switch; flash is plentiful |
 
 ## Power model (no bodge)
@@ -41,9 +41,9 @@ ESP32 only over I2C. Touch INT (GPIO21) and BOOT (GPIO0) are direct GPIOs.
 
 | State | Screen | CPU | Input polling | Exit |
 |-------|--------|-----|---------------|------|
-| Running / alarming | running dims after 30 s and shifts pixels. The alarm stays at 100% and holds position | awake at 40 MHz (240 MHz while interacting or alarming) | expander 20 Hz, IMU 10 Hz | never powers off; an alarm left alone gives up after 1 h |
+| Running / alarming | running dims after 30 s and shifts pixels. The alarm keeps the running level and holds position | awake at 40 MHz (240 MHz while interacting or alarming) | expander 20 Hz, IMU 10 Hz | never powers off; an alarm left alone gives up after 1 h |
 | Paused | as running, off after 10 min | light sleep once the screen is off | 20 Hz, 10 Hz when idle | touch / PWR; off the dock the puck goes off at 45 min and comes back paused |
-| Idle, docked | dim idle face, off after 5 min | awake (power is free, radio listens) | 10 Hz | lift off dock → set screen |
+| Idle, docked | dim idle face, off after 5 min | awake (power is free) | 10 Hz | lift off dock → set screen |
 | Idle, undocked, recent | on → dim 30 s → off 2 min | awake while the screen is on, then light sleep | 10 Hz, IMU motion → wake | pickup / PWR (touch may not wake a dark screen) |
 | Idle, undocked, > 45 min | — | **AXP2101 off** (µA) | none | PWR press, or dock (VBUS power-on: **verify**) |
 

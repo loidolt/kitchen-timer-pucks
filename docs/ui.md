@@ -181,12 +181,11 @@ switching itself off. Needs a valid clock.
 | Row | Values | Notes |
 |-----|--------|-------|
 | ALARM VOLUME | SOFT / NORMAL / LOUD | 60 / 85 / 100 % of the escalation schedule (linear amplitude, same on the device and in the simulator). Plays a preview |
-| BRIGHTNESS | LOW / MEDIUM / HIGH | 45 / 70 / 100 % of every level in the screen policy (never under 4 %); the alarm and the empty-battery notice stay full. Shows at once |
+| BRIGHTNESS | LOW / MEDIUM / HIGH | 45 / 70 / 100 % of every level in the screen policy (never under 4 %); the empty-battery notice stays full. Shows at once |
 | QUICK SET TIMES | › | opens Edit QUICK SET. Whole minutes 1..120, always in ascending order, saved apart from the other settings (key `quick`) |
 | 24-HOUR CLOCK | ON / OFF | "ready at 18:42" vs "ready at 6:42" |
 | FLIP TO PAUSE | ON / OFF | face down for 0.7 s: pauses a run, dismisses an alarm |
 | ROTATE SCREEN | ON / OFF | flips the screen when held upside down (verify on hardware) |
-| HEAR OTHER PUCKS | ON / OFF | chime softly and show a banner when another puck's alarm goes off |
 | FIRMWARE UPDATE | › | joins Wi-Fi and shows the address to open and a 4-digit code: see [Update over Wi-Fi](getting-started.md#update-over-wi-fi) |
 
 A failed timer or settings write shows CHANGES NOT SAVED. The puck retries every five seconds.
@@ -219,22 +218,12 @@ Pentatonic, so two pucks ringing together still sound fine.
 Listen on your computer: `build/sim/puck_sim --headless --run "chimewav 0 rise.wav"` (each file
 plays the pattern at gentle, urgent and full volume).
 
-## Alarm sync
-
-When a puck's alarm goes off it broadcasts over ESP-NOW (channel 1), repeating every 5 s
-until dismissed (or until it gives up after 1 h). Pucks **on the dock** listen (the radio costs ~100 mA, free on the dock).
-They play the ringing puck's own chime at low volume every 8 s for up to 3 min, and show
-a "PUCK 3 IS DONE" pill in its colour in place of the header (never over the time). If the stop message is lost, they give up after 15 s
-of silence. A puck whose screen was dark or on the dock face lights up at 60 % for the
-banner but stays "asleep": the first touch or PWR press only wakes it. Never needed for
-the timers to work.
-
 ## Screen policy (app.c)
 
 | Situation | Brightness |
 |-----------|-----------|
-| Alarm | 100 %. Left alone for 1 h (when the chimes stop), the timer returns to idle |
 | Running | 100 % for 30 s after a touch or press, then 70 % |
+| Alarm | as running: the level does not change when it rings. Left alone for 1 h (when the chimes stop), the timer returns to idle |
 | Paused | as running; off after 10 min untouched, whole puck off after 45 min off the dock (comes back paused) |
 | Idle off the dock | 100 %, 35 % after 30 s, off after 2 min, whole puck off after 45 min |
 | Idle on the dock | 100 %, dock face at 12 % after 10 s, off after 5 min |
@@ -242,8 +231,8 @@ the timers to work.
 | Battery nearly empty (under 3350 mV for 5 s, idle or paused, off the dock) | header says EMPTY: PUT ON DOCK for 3 s, then the puck switches off |
 | Battery under 15 %, off the dock | header says LOW BATTERY (ready and running) |
 
-The BRIGHTNESS setting scales these levels (alarm and empty notice excepted).
-Brightness goes up at once (a touch, the alarm) and comes down over about half a second.
+The BRIGHTNESS setting scales these levels (empty notice excepted).
+Brightness goes up at once (a touch) and comes down over about half a second.
 The three-second empty-battery notice also appears in Settings and lights an idle or
 paused screen that was dark. On a sleeping puck the first touch or PWR press still only
 wakes it. Docking during the notice clears the warning and cancels the pending shutdown.

@@ -269,13 +269,6 @@ static void exec(char *cmd)
         } else {
             printf("ok   %s\n", s);
         }
-    } else if (!strcmp(op, "expect_announces_min") && sscanf(rest, "%d", &a) == 1) {
-        if (sim_announce_count() < a) {
-            printf("FAIL expect >= %d announces, got %d\n", a, sim_announce_count());
-            s_failures++;
-        } else {
-            printf("ok   %d announces\n", sim_announce_count());
-        }
     } else if (!strcmp(op, "expect_brightness") && sscanf(rest, "%d", &a) == 1) {
         if (sim_brightness() != a) {
             printf("FAIL expect brightness %d %%, got %d %%\n", a, sim_brightness());
